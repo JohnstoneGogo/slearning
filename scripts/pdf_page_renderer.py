@@ -95,7 +95,7 @@ def render_page(url, page_number):
             matrix=pymupdf.Matrix(RENDER_ZOOM, RENDER_ZOOM),
             alpha=False,
         )
-        image = pixmap.tobytes("png")
+        image = pixmap.tobytes("jpg", jpg_quality=75)
 
     with LOCK:
         existing = PAGE_CACHE.pop(cache_key, None)
@@ -112,7 +112,7 @@ def render_page(url, page_number):
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        if self.path != "/render":
+        if self.path != "/render/page":
             self.send_error(404)
             return
         supplied = self.headers.get("Authorization", "")
@@ -124,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
             if length < 1 or length > 16 * 1024:
                 raise ValueError("Invalid request size.")
             payload = json.loads(self.rfile.read(length))
-            pdf_url = payload.get("url")
+            pdf_url = payload.get("pdf_url")
             page_number = payload.get("page")
             if not isinstance(pdf_url, str) or not isinstance(page_number, int) or isinstance(page_number, bool):
                 raise ValueError("A signed PDF URL and page number are required.")
@@ -144,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self.send_response(200)
-        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Type", "image/jpeg")
         self.send_header("Content-Length", str(len(image)))
         self.send_header("Cache-Control", "private, max-age=300")
         self.send_header("X-Content-Type-Options", "nosniff")

@@ -620,16 +620,37 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req 
   if (!rendererUrl || !rendererToken) fail(503, 'PDF page preview is not configured.');
 
   const signedUrl = await createPrivateFileUrl(pdfObject.slice('private:'.length), 300);
-  const rendered = await fetch(`${rendererUrl}/render`, {
+  const rendered = await fetch(`${rendererUrl}/render/page`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${rendererToken}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ url: signedUrl, page: pageNumber }),
+    body: JSON.stringify({ pdf_url: signedUrl, page: pageNumber }),
     signal: AbortSignal.timeout(90_000),
   });
-  if (!rendered.ok || !rendered.headers.get('content-type')?.startsWith('image/png')) {
+  const imageType = rendered.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() ?? '';
+  if (!rendered.ok || (imageType !== 'image/png' && imageType !== 'image/jpeg')) {
+    let upstream: unknown;
+    if (rendered.headers.get('content-type')?.toLowerCase().includes('application/json')) {
+      try {
+        upstream = JSON.parse(await rendered.text());
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+    }
+    const body = upstream && typeof upstream === 'object' ? upstream as Record<string, unknown> : null;
+    const message = body?.error ?? body?.message ?? body?.detail;
+    const detail = typeof message === 'string'
+      ? message.replace(/https?:\/\/[^\s"'<>]+/gi, '[redacted URL]').replace(/Bearer\s+\S+/gi, 'Bearer [redacted]').slice(0, 300)
+      : undefined;
+    console.error(JSON.stringify({
+      level: 'error',
+      msg: 'PDF renderer returned an unusable response.',
+      status: rendered.status,
+      contentType: imageType || null,
+      detail,
+    }));
     fail(rendered.status === 404 ? 404 : 502, 'This PDF page could not be rendered. Please retry.');
   }
   const image = await rendered.arrayBuffer();
@@ -643,7 +664,7 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req 
   }
   return new Response(image, {
     headers: {
-      'Content-Type': 'image/png',
+      'Content-Type': imageType,
       'Content-Length': String(image.byteLength),
       'Cache-Control': 'private, max-age=300',
       'X-Content-Type-Options': 'nosniff',

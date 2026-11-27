@@ -58,7 +58,9 @@ set PDF_RENDERER_TOKEN=<random-secret-at-least-32-characters>
 set SUPABASE_URL=<your-supabase-project-url>
 python scripts/pdf_page_renderer.py
 ```
+The app calls `POST /render/page` with a JSON body containing `pdf_url` and `page`; the renderer may return a JPEG or PNG image.
 The renderer binds to localhost by default; if it is on another host, set `PDF_RENDERER_HOST` appropriately and restrict network access to the app. It keeps a bounded in-memory cache for PDF bytes and rendered pages. Section completion is stored in `SectionProgress`; apply the new `20261104170000_add_section_progress` migration before deploying this code. Section pages are available without enrollment only for lessons explicitly marked as free previews.
+For the hosted service in `services/pdf-renderer/main.py`, set `ALLOWED_PDF_HOSTS` in the renderer environment to the hostname from the app's `SUPABASE_URL` (hostname only, such as `your-project.supabase.co`). The host must match the signed PDF URL; restart the renderer after changing the allowlist.
 
 After applying migrations, existing uploaded PDF lessons can be analyzed in small batches with `npm run pdf:backfill -- --limit=5` (the default limit is 5; run this in an environment with Python/PyMuPDF and the app's database/storage credentials). Add `--include-failed` to retry failed lessons after correcting their files or the cause of the failure. New PDF lessons saved in the CMS are queued automatically, including when a PDF is added to an existing lesson; the persistent `npm run pdf:worker` process must be running to analyze queued uploads. The CMS shows `Queued`, `Ready`, or `Failed`; use the lesson's **Re-analyze** action after fixing a failed file. For Vercel deployments, run the worker and backfill from a separate Python-enabled worker host; do not run PDF analysis in a Vercel request.
 

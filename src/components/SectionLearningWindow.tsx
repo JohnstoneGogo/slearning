@@ -162,7 +162,8 @@ export default function SectionLearningWindow({
           const body = await response.json().catch(() => null);
           throw new Error(body?.error || "This page could not be loaded.");
         }
-        if (!response.headers.get("content-type")?.startsWith("image/png")) {
+        const contentType = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+        if (contentType !== "image/png" && contentType !== "image/jpeg") {
           throw new Error("The page preview returned an unsupported image.");
         }
         return response.blob();
