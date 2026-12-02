@@ -24,7 +24,7 @@ src/server/                 db, auth (JWT cookie + Bearer), payments (Paystack),
 src/components/             UI (Header, Learn player, Withdraw, CMS in components/admin/*)
 ```
 ## Where to change placeholders
-Prices, rewards, limits, business details, video URL, homepage reviews: **CMS > Settings** (or `prisma/seed.ts` before seeding). Amounts are in minor units in the DB; the CMS shows normal amounts.
+Activation fees, rewards, limits, business details, video URL, homepage reviews: **CMS > Settings** (or `prisma/seed.ts` before seeding). Amounts are in minor units in the DB; the CMS shows normal amounts.
 Images: CMS upload (auto-optimised WebP + thumbnail) or paste a URL; empty images show labelled placeholders.
 Logo: temporary mark in `src/components/Logo.tsx` and `public/icon.svg`. Brand name comes from the `site` setting.
 Course catalogue: search by keyword, topic, skill level, access, duration, and language. Duration filters use each course's total minutes; language choices come from published courses.
@@ -52,14 +52,14 @@ WHERE kind = 'pdf' AND "outlineStatus" = 'pending'
 ORDER BY "outlineRequestedAt";
 ```
 
-Section reading uses a separate, private PyMuPDF page-renderer service so the browser receives only one page image at a time, never the source PDF. Run it beside the app or on a private worker host, and configure the same random `PDF_RENDERER_TOKEN` in both processes plus `PDF_RENDERER_URL` in the app:
+Section reading uses a separate, private PyMuPDF page-renderer service so the browser receives only one page image at a time, never the source PDF. The table-of-contents section of a preview PDF is public; every other course page and all other course content require an activated account. Run the renderer beside the app or on a private worker host, and configure the same random `PDF_RENDERER_TOKEN` in both processes plus `PDF_RENDERER_URL` in the app:
 ```bash
 set PDF_RENDERER_TOKEN=<random-secret-at-least-32-characters>
 set SUPABASE_URL=<your-supabase-project-url>
 python scripts/pdf_page_renderer.py
 ```
 The app calls `POST /render/page` with a JSON body containing `pdf_url` and `page`; the renderer may return a JPEG or PNG image.
-The renderer binds to localhost by default; if it is on another host, set `PDF_RENDERER_HOST` appropriately and restrict network access to the app. It keeps a bounded in-memory cache for PDF bytes and rendered pages. Section completion is stored in `SectionProgress`; apply the new `20261104170000_add_section_progress` migration before deploying this code. Section pages are available without enrollment only for lessons explicitly marked as free previews.
+The renderer binds to localhost by default; if it is on another host, set `PDF_RENDERER_HOST` appropriately and restrict network access to the app. It keeps a bounded in-memory cache for PDF bytes and rendered pages. Section completion is stored in `SectionProgress`; apply the new `20261104170000_add_section_progress` migration before deploying this code. For a preview PDF, only its section titled `Contents` or `Table of Contents` is readable without account activation; all other section pages require an activated account.
 For the hosted service in `services/pdf-renderer/main.py`, set `ALLOWED_PDF_HOSTS` in the renderer environment to the hostname from the app's `SUPABASE_URL` (hostname only, such as `your-project.supabase.co`). The host must match the signed PDF URL; restart the renderer after changing the allowlist.
 
 After applying migrations, existing uploaded PDF lessons can be analyzed in small batches with `npm run pdf:backfill -- --limit=5` (the default limit is 5; run this in an environment with Python/PyMuPDF and the app's database/storage credentials). Add `--include-failed` to retry failed lessons after correcting their files or the cause of the failure. New PDF lessons saved in the CMS are queued automatically, including when a PDF is added to an existing lesson; the persistent `npm run pdf:worker` process must be running to analyze queued uploads. The CMS shows `Queued`, `Ready`, or `Failed`; use the lesson's **Re-analyze** action after fixing a failed file. For Vercel deployments, run the worker and backfill from a separate Python-enabled worker host; do not run PDF analysis in a Vercel request.
@@ -72,7 +72,7 @@ Set the public Supabase anon/publishable key as `SUPABASE_ANON_KEY` or `SUPABASE
 2. For payouts: fund your Paystack balance and turn **off** "Confirm transfers before sending" in Paystack settings (otherwise transfers wait for an OTP).
 3. Set `APP_URL` to your public https address.
 Activation: checkout (mobile money/card/bank) -> webhook **and** server-side verify -> amount and currency must match -> account can be activated. Payouts use stable references (no double pay), webhooks + a reconciliation worker finalise them, and withdrawals above the review threshold wait for CMS approval. With no key the app runs in **mock mode** (no money moves).
-Course access: set each course's Ghana (GHS) and Nigeria (NGN) price in **CMS > Courses**. Leave a price blank until configured; enter `0` for a free course. Prices are stored in minor units. A successful, server-verified purchase unlocks only that course, including for an unactivated learner; activated accounts retain platform-wide course access. The course page and catalogue show both configured prices.
+Course access: students pay the account activation fee once to access all course content. The activation fee is configured per country in **CMS > Settings**. Legacy per-course payment records do not grant access; successful activation payments are verified server-side before the account is activated.
 Not testable from my environment: live Paystack calls. Test in Paystack test mode first and check the current API docs.
 **Worker:** a long-running server (`next start`/Docker) reconciles payouts automatically. On serverless hosts call `GET /api/v1/cron/reconcile` every minute with `Authorization: Bearer $CRON_SECRET`.
 

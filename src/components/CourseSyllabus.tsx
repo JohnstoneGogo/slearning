@@ -28,26 +28,26 @@ export default function CourseSyllabus({
   lessons: SyllabusLesson[];
 }) {
   const { me, loading, toast } = useAuth();
-  const [enrolled, setEnrolled] = useState(false);
+  const [hasAccess, setHasAccess] = useState(false);
   const [memberOutlines, setMemberOutlines] = useState<Record<number, PdfOutlineData>>({});
 
   useEffect(() => {
     let cancelled = false;
-    setEnrolled(false);
+    setHasAccess(false);
     setMemberOutlines({});
     if (loading) return () => { cancelled = true; };
     if (!me) return () => { cancelled = true; };
 
-    void api<{ enrolled: boolean }>(`/courses/${courseId}/me`)
+    void api<{ has_access: boolean }>(`/courses/${courseId}/me`)
       .then(async (access) => {
         if (cancelled) return;
-        setEnrolled(access.enrolled);
-        if (!access.enrolled) return;
-        const paidPdfs = lessons.filter(
-          (lesson) => lesson.kind === "pdf" && !lesson.preview && lesson.outlineStatus === "ready",
+        setHasAccess(access.has_access);
+        if (!access.has_access) return;
+        const pdfs = lessons.filter(
+          (lesson) => lesson.kind === "pdf" && lesson.outlineStatus === "ready",
         );
         const responses = await Promise.all(
-          paidPdfs.map(async (lesson) => {
+          pdfs.map(async (lesson) => {
             const result = await api<LessonOutlineResponse>(`/lessons/${lesson.id}/outline`);
             const outline = readPdfOutline(result.pdf_outline);
             return outline ? [lesson.id, outline] as const : null;
@@ -68,18 +68,18 @@ export default function CourseSyllabus({
       {lessons.map((lesson, index) => {
         const isPdf = lesson.kind === "pdf";
         const memberOutline = memberOutlines[lesson.id];
-        const outline = lesson.preview ? lesson.pdfOutline : memberOutline ?? lesson.pdfOutline;
+        const outline = hasAccess ? memberOutline ?? lesson.pdfOutline : lesson.pdfOutline;
         const ready = lesson.outlineStatus === "ready" && Boolean(outline?.flat.length);
         const hasDetails = !isPdf || lesson.outlineStatus === "pending" || ready;
         const minutes = ready && outline ? outline.total_minutes : lesson.minutes;
-        const fullOutline = lesson.preview || enrolled;
+        const fullOutline = lesson.preview || hasAccess;
 
         const summary = (
           <>
             <span className="course-lesson-num">{index + 1}</span>
             <span>{lesson.title}</span>
             <span className="course-lesson-meta">
-              {lesson.preview && <span className="badge">Free preview</span>}
+              {lesson.preview && isPdf && <span className="badge">Contents preview</span>}
               <span className="muted" style={{ fontSize: ".85rem" }}>
                 {({ text: "Reading", video: "Video", pdf: "PDF" } as Record<string, string>)[lesson.kind] || "Lesson"} · {minutes} min
               </span>

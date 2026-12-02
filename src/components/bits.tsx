@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { imgSrc } from '@/lib/ui';
-import { money, type CourseItem } from '@/lib/api';
+import type { CourseItem } from '@/lib/api';
 
 const courseCovers: [RegExp, string][] = [
   [/cooking|food/i, 'https://images.pexels.com/photos/1640777/pexels-photo-1640777.jpeg?auto=compress&cs=tinysrgb&w=960'],
@@ -41,13 +41,10 @@ export type CourseCardSource = Pick<CourseItem, 'id' | 'title' | 'author' | 'min
   ratingCount?: number;
   reward_eligible?: boolean;
   rewardEligible?: boolean;
-  has_free_preview?: boolean;
-  hasFreePreview?: boolean;
+  has_public_toc_preview?: boolean;
   quiz_count?: number;
   quizCount?: number;
   percent?: number;
-  priceGhs?: number | null;
-  priceNgn?: number | null;
   category?: string | null;
 };
 
@@ -55,7 +52,7 @@ export function CourseCard({ c }: { c: CourseCardSource }) {
   const cover = c.cover_url ?? c.coverUrl ?? courseCover(c.category);
   const ratingCount = c.rating_count ?? c.ratingCount ?? 0;
   const rewardEligible = c.reward_eligible ?? c.rewardEligible ?? false;
-  const freePreview = c.has_free_preview ?? c.hasFreePreview ?? false;
+  const contentsPreview = c.has_public_toc_preview ?? false;
   const quizCount = c.quiz_count ?? c.quizCount ?? 0;
   return (
     <Link className="card flat" href={`/courses/${c.id}`} style={{ textDecoration: 'none' }}>
@@ -64,18 +61,13 @@ export function CourseCard({ c }: { c: CourseCardSource }) {
         <h3>{c.title}</h3><p className="muted" style={{ margin: '0 0 6px' }}>{c.author}</p>
         {ratingCount > 0 && <><Stars r={c.rating} /> <small className="muted">({ratingCount})</small><br /></>}
         <div className="card-tags">
-          {freePreview ? <span className="tag ok">Free preview</span> : <span className="tag">No preview</span>}
+          {contentsPreview ? <span className="tag ok">Contents preview</span> : <span className="tag">No preview</span>}
           <span className="tag cert-tag">Certificate</span>
           <span className="tag">{c.level}</span><span className="tag">{c.minutes} min</span>
           {!!quizCount && <span className="tag">{quizCount} quiz{quizCount === 1 ? '' : 'zes'}</span>}
           {rewardEligible && <span className="tag ok">Reward</span>}
         </div>
-        <p className="course-price">
-          {c.priceGhs == null && c.priceNgn == null ? 'Price pending' : [
-            c.priceGhs != null ? money(c.priceGhs, 'GHS') : null,
-            c.priceNgn != null ? money(c.priceNgn, 'NGN') : null,
-          ].filter(Boolean).join(' · ')}
-        </p>
+        <p className="course-price">Account activation required</p>
         {c.percent != null && <><div className="bar-p" style={{ marginTop: 8 }}><i style={{ width: `${c.percent}%` }} /></div><small className="muted">{c.percent}% complete</small></>}
       </div>
     </Link>

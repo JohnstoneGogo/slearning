@@ -138,9 +138,9 @@ test("confirmPayment marks a failed provider status as failed", async () => {
   assert.equal(s.notificationCount(), 0);
 });
 
-// ---------- course enrollment side effects ----------
+// ---------- legacy course payment behavior ----------
 
-test("confirmPayment enrolls the buyer exactly once and bumps the counter", async () => {
+test("confirmPayment for a legacy course payment does not enroll the buyer", async () => {
   const s = stub({
     payments: [
       payment({ kind: "course", courseId: 42, reference: "crs_ref_1" }),
@@ -150,21 +150,15 @@ test("confirmPayment enrolls the buyer exactly once and bumps the counter", asyn
 
   await confirmPayment("crs_ref_1", 2500, "GHS", "success");
 
-  assert.equal(s.tables.enrollment.rows.length, 1);
-  assert.deepEqual(
-    s.tables.enrollment.rows.map((e) => [e.userId, e.courseId]),
-    [[7, 42]],
-  );
-  assert.equal(
-    s.tables.course.rows[0].enrolments,
-    6,
-    "enrolment counter incremented once",
-  );
+  assert.equal(s.tables.enrollment.rows.length, 0);
+  assert.equal(s.tables.course.rows[0].enrolments, 5);
   assert.equal(s.notificationCount(), 1);
   assert.match(s.tables.notification.rows[0].title, /Course payment received/);
+  assert.match(s.tables.notification.rows[0].body, /Activate your account/);
+  assert.equal(s.tables.notification.rows[0].link, '/activate');
 });
 
-test("confirmPayment does not bump the counter when the enrolment already exists", async () => {
+test("confirmPayment does not change existing enrollment records for legacy course payments", async () => {
   const s = stub({
     payments: [
       payment({ kind: "course", courseId: 42, reference: "crs_ref_1" }),
@@ -175,13 +169,9 @@ test("confirmPayment does not bump the counter when the enrolment already exists
 
   await confirmPayment("crs_ref_1", 2500, "GHS", "success");
 
-  assert.equal(
-    s.tables.course.rows[0].enrolments,
-    9,
-    "existing enrolment must not be double counted",
-  );
+  assert.equal(s.tables.course.rows[0].enrolments, 9);
   assert.equal(s.tables.enrollment.rows.length, 1);
-  assert.ok(s.tables.enrollment.rows[0].paidAt instanceof Date);
+  assert.equal(s.tables.enrollment.rows[0].paidAt, null);
 });
 
 test("confirmPayment throws when a course payment has no courseId", async () => {

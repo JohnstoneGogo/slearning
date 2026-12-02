@@ -13,7 +13,7 @@ import { canAccessCourse } from '../course-access';
 import { createPrivateFileUrl, uploadPublicFile } from '../storage';
 import * as data from '../data';
 import { readPdfOutline } from '../../lib/pdf-outline';
-import { canReadSectionPage } from '../../lib/section-access';
+import { canReadSectionPage, isTableOfContentsSection } from '../../lib/section-access';
 import { gradeSectionAttempt, isSectionUnlocked } from '../../lib/section-quiz';
 import '../payments';
 
@@ -397,6 +397,11 @@ const enrol = async (tx: Prisma.TransactionClient | typeof prisma, userId: numbe
   if ((await tx.enrollment.createMany({ data: [{ userId, courseId }], skipDuplicates: true })).count)
     await tx.course.update({ where: { id: courseId }, data: { enrolments: { increment: 1 } } });
 };
+const requireActivatedAccount = (user: { status: string }) => {
+  if (!canAccessCourse(user.status === 'activated')) {
+    fail(402, 'Activate your account with the activation fee to access course content.');
+  }
+};
 
 member('GET', '/me/courses', async ({ user }) => {
   const rows = await prisma.enrollment.findMany({ where: { userId: user.id }, include: { course: true }, orderBy: { createdAt: 'desc' } });
@@ -413,19 +418,14 @@ member('GET', '/me/bookmarks', async ({ user }) =>
 member('GET', '/courses/:id/me', async ({ user, params }) => {
   const id = +params.id;
   const [course, e] = await Promise.all([
-    prisma.course.findFirst({ where: { id, published: true }, select: { priceGhs: true, priceNgn: true } }),
+    prisma.course.findFirst({ where: { id, published: true }, select: { id: true } }),
     prisma.enrollment.findUnique({ where: { userId_courseId: { userId: user.id, courseId: id } } }),
   ]);
   if (!course) return fail(404, 'Course not found.');
-  const price = user.country === 'GH' ? course.priceGhs : course.priceNgn;
-  const [pc, pending] = await Promise.all([
-    percents(user.id, [id]),
-    prisma.payment.findFirst({ where: { userId: user.id, kind: 'course', courseId: id, status: 'pending' }, orderBy: { id: 'desc' }, select: { reference: true } }),
-  ]);
+  const pc = await percents(user.id, [id]);
   return {
     enrolled: !!e, percent: e ? pc(id) : 0, completed: !!e?.completedAt, cert_code: e?.certCode ?? null,
-    has_access: canAccessCourse({ activated: user.status === 'activated', preview: false, price, paidAt: e?.paidAt ?? null }),
-    price, currency: CUR[user.country], pending_payment: pending?.reference ?? null,
+    has_access: canAccessCourse(user.status === 'activated'),
     done: (await prisma.lessonProgress.findMany({ where: { userId: user.id, courseId: id }, select: { lessonId: true } })).map(r => r.lessonId),
     bookmarked: !!(await prisma.bookmark.findUnique({ where: { userId_courseId: { userId: user.id, courseId: id } } })),
   };
@@ -433,12 +433,9 @@ member('GET', '/courses/:id/me', async ({ user, params }) => {
 
 member('POST', '/courses/:id/enroll', async ({ user, params }) => {
   const id = +params.id;
-  const course = await prisma.course.findFirst({ where: { id, published: true }, select: { priceGhs: true, priceNgn: true } });
+  const course = await prisma.course.findFirst({ where: { id, published: true }, select: { id: true } });
   if (!course) return fail(404, 'Course not found.');
-  const enrollment = await prisma.enrollment.findUnique({ where: { userId_courseId: { userId: user.id, courseId: id } } });
-  const price = user.country === 'GH' ? course.priceGhs : course.priceNgn;
-  if (!canAccessCourse({ activated: user.status === 'activated', preview: false, price, paidAt: enrollment?.paidAt ?? null }))
-    fail(402, 'Purchase this course to enroll.');
+  requireActivatedAccount(user);
   await enrol(prisma, user.id, +params.id);
   return { ok: true };
 });
@@ -453,13 +450,10 @@ member('POST', '/courses/:id/bookmark', async ({ user, params }) => {
 member('GET', '/lessons/:id', async ({ user, params }) => {
   const lesson = await prisma.lesson.findUnique({
     where: { id: +params.id },
-    include: { course: { select: { published: true, priceGhs: true, priceNgn: true } } },
+    include: { course: { select: { published: true } } },
   }) ?? fail(404, 'Lesson not found.');
   if (!isLessonInPublishedCourse(lesson)) fail(404, 'Lesson not found.');
-  const enrollment = await prisma.enrollment.findUnique({ where: { userId_courseId: { userId: user.id, courseId: lesson.courseId } } });
-  const price = user.country === 'GH' ? lesson.course.priceGhs : lesson.course.priceNgn;
-  if (!canAccessCourse({ activated: user.status === 'activated', preview: lesson.preview, price, paidAt: enrollment?.paidAt ?? null }))
-    fail(402, price == null ? 'Activate your account or contact support to access this course.' : 'Purchase this course to open this lesson.');
+  requireActivatedAccount(user);
   await enrol(prisma, user.id, lesson.courseId);
   const { course: _course, ...l } = lesson;
   const [resources, quiz] = await Promise.all([
@@ -485,13 +479,7 @@ member('GET', '/lessons/:id/outline', async ({ user, params }) => {
   });
   if (!lesson) fail(404, 'PDF lesson not found.');
   if (lesson!.kind !== 'pdf' || !lesson!.course.published) fail(404, 'PDF lesson not found.');
-  if (!lesson!.preview) {
-    const enrollment = await prisma.enrollment.findUnique({
-      where: { userId_courseId: { userId: user.id, courseId: lesson!.courseId } },
-      select: { userId: true },
-    });
-    if (!enrollment) fail(403, 'Enroll in this course to view the full lesson outline.');
-  }
+  requireActivatedAccount(user);
   const outline = lesson!.outlineStatus === 'ready' ? readPdfOutline(lesson!.pdfOutline) : null;
   if (!outline) fail(404, 'PDF outline is not available.');
   return { pdf_outline: outline };
@@ -516,13 +504,8 @@ async function loadPdfSection(lessonId: number, sectionId: number) {
   return { lesson: pdfLesson, outline: pdfOutline, section, index };
 }
 
-async function requireSectionAccess(userId: number, lesson: { courseId: number; preview: boolean }) {
-  if (lesson.preview) return;
-  const enrollment = await prisma.enrollment.findUnique({
-    where: { userId_courseId: { userId, courseId: lesson.courseId } },
-    select: { userId: true },
-  });
-  if (!enrollment) fail(403, 'Enroll in this course to access this section.');
+function requireSectionAccess(user: { status: string }) {
+  requireActivatedAccount(user);
 }
 
 async function requirePreviousSectionComplete(
@@ -549,7 +532,7 @@ member('GET', '/lessons/:id/sections/progress', async ({ user, params }) => {
   });
   const pdfLesson = lesson ?? fail(404, 'PDF lesson not found.');
   if (pdfLesson.kind !== 'pdf' || !pdfLesson.course.published) fail(404, 'PDF lesson not found.');
-  await requireSectionAccess(user.id, pdfLesson);
+  requireSectionAccess(user);
   const outline = pdfLesson.outlineStatus === 'ready' ? readPdfOutline(pdfLesson.pdfOutline) : null;
   const pdfOutline = outline ?? fail(404, 'PDF outline is not available.');
   const progress = await prisma.sectionProgress.findMany({
@@ -590,26 +573,25 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req 
   }) ?? fail(404, 'PDF lesson not found.');
   if (lesson.kind !== 'pdf' || !lesson.course.published) fail(404, 'PDF lesson not found.');
 
-  let user = await userFrom(req).catch(() => null);
-  let enrolled = false;
-  if (!lesson.preview) {
-    user ??= fail(403, 'Enroll in this course to read this section.');
-    enrolled = Boolean(await prisma.enrollment.findUnique({
-      where: { userId_courseId: { userId: user.id, courseId: lesson.courseId } },
-      select: { userId: true },
-    }));
-  }
+  const user = await userFrom(req).catch(() => null);
+  const hasFullAccess = user?.status === 'activated';
 
   const outline = lesson.outlineStatus === 'ready' ? readPdfOutline(lesson.pdfOutline) : null;
   const pdfOutline = outline ?? fail(404, 'PDF section not found.');
   const section = pdfOutline.flat.find(item => item.id === sectionId)
     ?? fail(404, 'PDF section not found.');
   const sectionIndex = pdfOutline.flat.findIndex(item => item.id === sectionId);
-  if (user) await requirePreviousSectionComplete(user.id, lesson.id, pdfOutline.flat, sectionIndex);
-  if (!canReadSectionPage(lesson.preview, enrolled, pageNumber, section.start_page ?? 0, section.end_page ?? 0)) {
-    fail(lesson.preview || enrolled ? 416 : 403, lesson.preview || enrolled
-      ? 'Requested page is outside this section.'
-      : 'Enroll in this course to read this section.');
+  const contentsSectionIndex = pdfOutline.flat.findIndex(item => isTableOfContentsSection(item.title));
+  const isContentsSection = sectionIndex === contentsSectionIndex;
+  const publicPreviewSection = lesson.preview && isContentsSection;
+  if (hasFullAccess && user && !isContentsSection) {
+    await requirePreviousSectionComplete(user.id, lesson.id, pdfOutline.flat, sectionIndex);
+  }
+  if (!canReadSectionPage(hasFullAccess, publicPreviewSection, pageNumber, section.start_page ?? 0, section.end_page ?? 0)) {
+    const hasSectionAccess = hasFullAccess || publicPreviewSection;
+    if (hasSectionAccess) fail(416, 'Requested page is outside this section.');
+    if (user) fail(402, 'Activate your account with the activation fee to read this course.');
+    fail(401, 'Log in and activate your account to read the full course.');
   }
   const pdfObject = lesson.url?.startsWith('private:')
     ? lesson.url
@@ -655,7 +637,7 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req 
   }
   const image = await rendered.arrayBuffer();
   if (image.byteLength > 20 * 1024 * 1024) fail(502, 'Rendered PDF page exceeds the image size limit.');
-  if (user && pageNumber === section.end_page) {
+  if (hasFullAccess && user && pageNumber === section.end_page) {
     await prisma.sectionProgress.upsert({
       where: { userId_lessonId_sectionId: { userId: user.id, lessonId: lesson.id, sectionId } },
       create: { userId: user.id, lessonId: lesson.id, sectionId, lastPageViewed: pageNumber },
@@ -666,7 +648,7 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req 
     headers: {
       'Content-Type': imageType,
       'Content-Length': String(image.byteLength),
-      'Cache-Control': 'private, max-age=300',
+      'Cache-Control': 'private, no-store',
       'X-Content-Type-Options': 'nosniff',
       Vary: 'Cookie',
     },
@@ -680,7 +662,7 @@ member('GET', '/lessons/:id/sections/:sectionId/quiz', async ({ user, params }) 
     fail(400, 'Invalid lesson or section ID.');
   }
   const context = await loadPdfSection(lessonId, sectionId);
-  await requireSectionAccess(user.id, context.lesson);
+  requireSectionAccess(user);
   await requirePreviousSectionComplete(user.id, lessonId, context.outline.flat, context.index);
   const progress = await prisma.sectionProgress.findUnique({
     where: { userId_lessonId_sectionId: { userId: user.id, lessonId, sectionId } },
@@ -719,7 +701,7 @@ member('POST', '/lessons/:id/sections/:sectionId/quiz/answer', async ({ user, pa
     fail(400, 'Invalid lesson or section ID.');
   }
   const context = await loadPdfSection(lessonId, sectionId);
-  await requireSectionAccess(user.id, context.lesson);
+  requireSectionAccess(user);
   await requirePreviousSectionComplete(user.id, lessonId, context.outline.flat, context.index);
   const progress = await prisma.sectionProgress.findUnique({
     where: { userId_lessonId_sectionId: { userId: user.id, lessonId, sectionId } },
@@ -828,15 +810,12 @@ member('POST', '/lessons/:id/sections/:sectionId/quiz/answer', async ({ user, pa
 member('POST', '/quizzes/:id/attempt', async ({ user, params, json }) => {
   const quiz = await prisma.quiz.findUnique({
     where: { id: +params.id },
-    include: { questions: { orderBy: [{ sort: 'asc' }, { id: 'asc' }] }, lesson: { select: { courseId: true, preview: true } } },
+    include: { questions: { orderBy: [{ sort: 'asc' }, { id: 'asc' }] }, lesson: { select: { courseId: true } } },
   }) ?? fail(404, 'Quiz not found.');
   if (!quiz.questions.length) fail(400, 'This quiz has no questions yet.');
-  const course = await prisma.course.findFirst({ where: { id: quiz.lesson.courseId, published: true }, select: { priceGhs: true, priceNgn: true } });
+  const course = await prisma.course.findFirst({ where: { id: quiz.lesson.courseId, published: true }, select: { id: true } });
   if (!course) return fail(404, 'Quiz not found.');
-  const enrollment = await prisma.enrollment.findUnique({ where: { userId_courseId: { userId: user.id, courseId: quiz.lesson.courseId } } });
-  const price = user.country === 'GH' ? course.priceGhs : course.priceNgn;
-  if (!canAccessCourse({ activated: user.status === 'activated', preview: quiz.lesson.preview, price, paidAt: enrollment?.paidAt ?? null }))
-    fail(402, price == null ? 'Activate your account or contact support to take this quiz.' : 'Purchase this course to take this quiz.');
+  requireActivatedAccount(user);
   const raw = await json() as Record<string, unknown>;
   const chosen = Array.isArray(raw.answers) ? raw.answers : [];
   let score = 0;
@@ -864,10 +843,13 @@ member('POST', '/quizzes/:id/attempt', async ({ user, params, json }) => {
 });
 
 // ── Discussion ──
-member('GET', '/courses/:id/discussion', async ({ params, query }) =>
-  data.getDiscussion(+params.id, query.get('lesson_id') ? +query.get('lesson_id')! : undefined));
+member('GET', '/courses/:id/discussion', async ({ params, query, user }) => {
+  requireActivatedAccount(user);
+  return data.getDiscussion(+params.id, query.get('lesson_id') ? +query.get('lesson_id')! : undefined);
+});
 
 member('POST', '/courses/:id/discussion', async ({ user, params, json }) => {
+  requireActivatedAccount(user);
   if (!(await prisma.course.findFirst({ where: { id: +params.id, published: true } }))) fail(404, 'Course not found.');
   const raw = await json() as Record<string, unknown>;
   const body = String(raw.body || '').trim().slice(0, 2000);
@@ -880,6 +862,7 @@ member('POST', '/courses/:id/discussion', async ({ user, params, json }) => {
 });
 
 member('DELETE', '/discussion/:id', async ({ user, params }) => {
+  requireActivatedAccount(user);
   const p = await prisma.discussionPost.findUnique({ where: { id: +params.id } });
   if (!p) fail(404, 'Message not found.');
   if (p!.userId !== user.id && user.role !== 'admin') fail(403, 'You can only delete your own messages.');
@@ -887,8 +870,9 @@ member('DELETE', '/discussion/:id', async ({ user, params }) => {
   return { ok: true };
 });
 
-// Signed, expiring links for private eBook PDFs
-pub('GET', '/files/:name', async ({ params, query }) => {
+// Signed, expiring links for private course PDFs
+member('GET', '/files/:name', async ({ params, query, user }) => {
+  requireActivatedAccount(user);
   // M-09: validate filename format before serving
   const n = params.name;
   if (!/^[a-f0-9]+\.pdf$/.test(n)) fail(403, 'Invalid file reference.');
@@ -910,13 +894,10 @@ pub('GET', '/files/:name', async ({ params, query }) => {
 member('POST', '/lessons/:id/complete', async ({ user, params }) => {
   const lesson = await prisma.lesson.findUnique({
     where: { id: +params.id },
-    include: { course: { select: { published: true, priceGhs: true, priceNgn: true } } },
+    include: { course: { select: { published: true } } },
   }) ?? fail(404, 'Lesson not found.');
   if (!isLessonInPublishedCourse(lesson)) fail(404, 'Lesson not found.');
-  const enrollment = await prisma.enrollment.findUnique({ where: { userId_courseId: { userId: user.id, courseId: lesson.courseId } } });
-  const price = user.country === 'GH' ? lesson.course.priceGhs : lesson.course.priceNgn;
-  if (!canAccessCourse({ activated: user.status === 'activated', preview: lesson.preview, price, paidAt: enrollment?.paidAt ?? null }))
-    fail(402, price == null ? 'Activate your account or contact support to continue.' : 'Purchase this course to continue.');
+  requireActivatedAccount(user);
   const l = lesson;
   const courseReward = await cfg<Record<string, number>>('course_reward');
   return prisma.$transaction(async tx => {
@@ -953,6 +934,7 @@ member('POST', '/lessons/:id/complete', async ({ user, params }) => {
 });
 
 member('POST', '/courses/:id/reviews', async ({ user, params, json }) => {
+  requireActivatedAccount(user);
   const raw = await json() as Record<string, unknown>;
   const r = Math.round(+(raw.rating ?? 0)), body = String(raw.body || '').trim().slice(0, 1000), courseId = +params.id;
   if (!(r >= 1 && r <= 5)) fail(400, 'Choose a rating from 1 to 5.');

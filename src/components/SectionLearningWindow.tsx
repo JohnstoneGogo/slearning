@@ -155,6 +155,7 @@ export default function SectionLearningWindow({
     setImageUrl("");
     fetch(`/api/v1/lessons/${lessonId}/sections/${section.id}/pages/${page}`, {
       credentials: "same-origin",
+      cache: "no-store",
       signal: controller.signal,
     })
       .then(async response => {

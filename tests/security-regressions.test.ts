@@ -45,12 +45,7 @@ test('lesson access is allowed only when its course is published', () => {
   assert.equal(isLessonInPublishedCourse({ course: { published: true } }), true);
 });
 
-test('course access respects previews, zero prices, activation, and paid entitlements', () => {
-  const noAccess = { activated: false, preview: false, price: 5000, paidAt: null };
-  assert.equal(canAccessCourse(noAccess), false);
-  assert.equal(canAccessCourse({ ...noAccess, preview: true }), true);
-  assert.equal(canAccessCourse({ ...noAccess, activated: true }), true);
-  assert.equal(canAccessCourse({ ...noAccess, price: 0 }), true);
-  assert.equal(canAccessCourse({ ...noAccess, paidAt: new Date() }), true);
-  assert.equal(canAccessCourse({ ...noAccess, price: null }), false);
+test('course access requires account activation regardless of preview or payment', () => {
+  assert.equal(canAccessCourse(false), false);
+  assert.equal(canAccessCourse(true), true);
 });

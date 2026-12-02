@@ -5,7 +5,6 @@ import { getCourse, getReviews } from '@/server/data';
 import { courseCover, Img, Stars } from '@/components/bits';
 import CourseActions from '@/components/CourseActions';
 import CourseSyllabus from '@/components/CourseSyllabus';
-import { money } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
 const load = async (id: string) => { try { return await getCourse(+id); } catch { return null; } };
@@ -14,8 +13,6 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function CoursePage({ params }: { params: Promise<{ id: string }> }) {
   const c = await load((await params).id); if (!c) notFound();
   const course = c!, reviews = await getReviews(course.id);
-  const isFree = course.is_free;
-
   return (
     <>
       {/* ── COURSE HERO ── */}
@@ -29,9 +26,9 @@ export default async function CoursePage({ params }: { params: Promise<{ id: str
           <div className="two">
             <div>
               <div className="row" style={{ marginBottom: '12px', gap: '8px' }}>
-                {isFree
-                  ? <span className="course-badge free">Free</span>
-                  : <span className="course-badge paid">Paid</span>}
+                {course.has_public_toc_preview
+                  ? <span className="course-badge free">Contents preview</span>
+                  : <span className="course-badge paid">Activation required</span>}
                 {course.rewardEligible && <span className="course-badge reward">Reward eligible</span>}
                 <span className="course-badge cert">Certificate</span>
               </div>
@@ -51,10 +48,7 @@ export default async function CoursePage({ params }: { params: Promise<{ id: str
                 <span className="tag">{course.language}</span>
               </div>
               <p className="course-price">
-                {[
-                  course.priceGhs != null ? money(course.priceGhs, 'GHS') : null,
-                  course.priceNgn != null ? money(course.priceNgn, 'NGN') : null,
-                ].filter(Boolean).join(' · ') || 'Course price pending'}
+                Account activation with the required fee unlocks all course content.
               </p>
               <CourseActions id={course.id} rewardEligible={course.rewardEligible} mode="hero" />
             </div>

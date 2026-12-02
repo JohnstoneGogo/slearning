@@ -750,12 +750,12 @@ async function screenProfile() {
 // ── Generic CRUD helpers ───────────────────────────────────────────────────
 let cats2: Row[] = [];
 const RES: Record<string, any> = {
-  courses: { cols: ['cover_url','title','author','category_name','enrollment_count','completion_count','price_ghs','price_ngn','published'],
-    fields: () => [['title','Title','text',1],['author','Author'],['category_id','Category','select',0,cats2.map((c:any)=>[c.id,c.name])],['level','Level','select',0,['Beginner','Intermediate','Advanced'].map((x:any)=>[x,x])],['description','Description','textarea'],['cover_url','Cover image','image'],['minutes','Total minutes','number'],['language','Language'],['price_ghs','Price GHS','m?'],['price_ngn','Price NGN','m?'],['learn_points',"What you'll learn (one per line)",'lines'],['skills','Skills (comma separated)'],['reward_eligible','Reward eligible','check'],['published','Published','check']],
-    lessons:1, defaults:{published:1,minutes:60,level:'Beginner',language:'English',learn_points:[],price_ghs:'',price_ngn:''} },
+  courses: { cols: ['cover_url','title','author','category_name','enrollment_count','completion_count','published'],
+    fields: () => [['title','Title','text',1],['author','Author'],['category_id','Category','select',0,cats2.map((c:any)=>[c.id,c.name])],['level','Level','select',0,['Beginner','Intermediate','Advanced'].map((x:any)=>[x,x])],['description','Description','textarea'],['cover_url','Cover image','image'],['minutes','Total minutes','number'],['language','Language'],['learn_points',"What you'll learn (one per line)",'lines'],['skills','Skills (comma separated)'],['reward_eligible','Reward eligible','check'],['published','Published','check']],
+    lessons:1, defaults:{published:1,minutes:60,level:'Beginner',language:'English',learn_points:[]} },
   categories: { cols:['id','name','sort'], fields:()=>[['name','Name','text',1],['description','Description','textarea'],['thumb_url','Image','image'],['sort','Sort order','number']], defaults:{sort:0} },
   facts: { cols:['id','title','active'], fields:()=>[['title','Title','text',1],['body','Text','textarea'],['image_url','Image','image'],['link_url','Link (optional)'],['active','Show on site','check']], defaults:{active:1} },
-  lessons: { cols:['sort','title','kind','outline_status','preview'], fields:()=>[['title','Title','text',1],['kind','Type','select',0,[['text','Reading'],['video','Video'],['pdf','PDF eBook']]],['content','Text content','textarea'],['url','Video URL / PDF file','file'],['minutes','Minutes','number'],['sort','Order','number'],['preview','Free preview','check']], defaults:{kind:'text',minutes:10,sort:1,preview:0} },
+  lessons: { cols:['sort','title','kind','outline_status','preview'], fields:()=>[['title','Title','text',1],['kind','Type','select',0,[['text','Reading'],['video','Video'],['pdf','PDF eBook']]],['content','Text content','textarea'],['url','Video URL / PDF file','file'],['minutes','Minutes','number'],['sort','Order','number'],['preview','Public TOC preview (PDF only)','check']], defaults:{kind:'text',minutes:10,sort:1,preview:0} },
 };
 
 function inp([n, label, type='text', req, opts]: any[], v: any) {
@@ -824,7 +824,6 @@ async function crud(name: string, filter?: string, page = 1, q = '', status = ''
   }
   const edit = (row: any) => {
     const v: Row = {...R.defaults,...(row||{})}; if (filter) v.course_id = filter;
-    if (name==='courses'&&row) { v.price_ghs=row.price_ghs==null?'':row.price_ghs/100; v.price_ngn=row.price_ngn==null?'':row.price_ngn/100; }
     $('#ed').innerHTML = `<form id="ef" class="cms-card cms-form mt"><h2>${row?'Edit':'New'} ${title.toLowerCase().replace(/s$/,'')}</h2>${R.fields().map((f:any)=>inp(f,v[f[0]])).join('')}<p class="cms-err full"></p><div class="cms-form-foot"><button class="cms-btn primary" type="submit">Save</button><button class="cms-btn" type="button" id="cx">Cancel</button></div></form>`;
     wireUploads($('#ef')); $('#cx').onclick = () => { $('#ed').innerHTML=''; }; $('#ef').scrollIntoView({behavior:'smooth'});
     $('#ef').onsubmit = async (e: any) => { e.preventDefault(); const body=collect(e.target); if (filter) body.course_id=+filter; try { await api(`/admin/content/${name}${row?'/'+row.id:''}`,{method:row?'PUT':'POST',body}); toast('Saved.'); crud(name,filter,page,q,status); } catch (x:any) { $('.cms-err',e.target).textContent=x.message; } };

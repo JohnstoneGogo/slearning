@@ -27,7 +27,7 @@ export default async function Courses({ searchParams }: { searchParams: Promise<
           <div className="lp-section-label">All courses</div>
           <h1 className="courses-hero-title">Find your next skill</h1>
           <p className="muted" style={{ fontSize: '1.05rem', margin: '8px 0 24px', maxWidth: '52ch' }}>
-            Browse practical courses with completion certificates. Filter by topic, level, duration, language, or access.
+            Browse practical courses with completion certificates. Filter by topic, level, duration, language, or contents preview.
           </p>
           <CourseSearch q={q} level={level} sort={sort} cat={cat} access={access} duration={duration} language={language} languages={languages} />
         </div>
@@ -39,11 +39,11 @@ export default async function Courses({ searchParams }: { searchParams: Promise<
           <span className="chip format-unavailable" aria-disabled="true">Video courses <small>Coming soon</small></span>
         </div>
 
-        {/* Access filter: free previews vs courses that need activation */}
+        {/* Public contents preview filter */}
         <div className="chips mt">
-          <Link className={`chip ${access ? '' : 'on'}`} href={href({ access: '', page: '' })}>All access</Link>
-          <Link className={`chip ${access === 'free' ? 'on' : ''}`} href={href({ access: 'free', page: '' })}>Free preview</Link>
-          <Link className={`chip ${access === 'paid' ? 'on' : ''}`} href={href({ access: 'paid', page: '' })}>Members only</Link>
+          <Link className={`chip ${access ? '' : 'on'}`} href={href({ access: '', page: '' })}>All courses</Link>
+          <Link className={`chip ${access === 'free' ? 'on' : ''}`} href={href({ access: 'free', page: '' })}>With contents preview</Link>
+          <Link className={`chip ${access === 'paid' ? 'on' : ''}`} href={href({ access: 'paid', page: '' })}>No contents preview</Link>
         </div>
 
         {/* Category chips */}

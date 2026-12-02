@@ -17,6 +17,13 @@ export interface PdfOutlineData {
   flat: PdfSection[];
 }
 
+export function isTableOfContentsSection(title: string) {
+  const normalized = title.trim().replace(/\s+/g, " ").toLowerCase();
+  return normalized === "contents" ||
+    normalized === "table of contents" ||
+    normalized === "table of content";
+}
+
 export function readPdfOutline(value: unknown): PdfOutlineData | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const outline = value as Record<string, unknown>;
@@ -59,18 +66,11 @@ export function readPdfOutline(value: unknown): PdfOutlineData | null {
 }
 
 export function publicPdfOutline(value: unknown, preview: boolean): PdfOutlineData | null {
+  if (!preview) return null;
   const outline = readPdfOutline(value);
-  if (!outline || preview) return outline;
-  return {
-    total_minutes: outline.total_minutes,
-    flat: outline.flat.map(({ id, title, level, minutes, category }) => ({
-      id,
-      title,
-      level,
-      minutes,
-      category,
-    })),
-  };
+  if (!outline) return null;
+  const contents = outline.flat.find(section => isTableOfContentsSection(section.title));
+  return contents ? { total_minutes: contents.minutes, flat: [contents] } : null;
 }
 
 export function isSectionPageAllowed(page: number, startPage: number, endPage: number) {
@@ -83,6 +83,6 @@ export function isSectionPageAllowed(page: number, startPage: number, endPage: n
     page <= endPage;
 }
 
-export function canViewPdfSection(preview: boolean, enrolled: boolean) {
-  return preview || enrolled;
+export function canViewPdfSection(hasFullAccess: boolean, isPublicPreviewSection: boolean) {
+  return hasFullAccess || isPublicPreviewSection;
 }

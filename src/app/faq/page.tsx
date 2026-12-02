@@ -9,11 +9,11 @@ export const metadata: Metadata = {
 const questions = [
   {
     question: 'Is it free to create an account?',
-    answer: 'Yes. Registration is free. Some courses and account features may require account activation; review the current activation fee and terms before paying.',
+    answer: 'Yes. Registration is free. Paying the account activation fee unlocks all course content; review the current fee and terms before paying.',
   },
   {
     question: 'How do I start a course?',
-    answer: 'Browse the course catalogue, open a course to review its details and syllabus, then select Start learning. Some lessons are available as free previews; other lessons require an activated account.',
+    answer: 'Browse the course catalogue and review a course syllabus. Only the table of contents of selected PDF eBooks is public; pay the account activation fee to access all other course content.',
   },
   {
     question: 'How do I earn a certificate?',

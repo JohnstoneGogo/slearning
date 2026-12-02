@@ -11,7 +11,7 @@ const Icon = ({ d }: { d: string }) => (
   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
 );
 
-function FeaturedCourse({ course }: { course: { id: number; title: string; author: string | null; description: string | null; category: string | null; coverUrl: string | null; level: string; minutes: number; lessons: number; has_free_preview: boolean; rewardEligible: boolean } | undefined }) {
+function FeaturedCourse({ course }: { course: { id: number; title: string; author: string | null; description: string | null; category: string | null; coverUrl: string | null; level: string; minutes: number; lessons: number; has_public_toc_preview: boolean; rewardEligible: boolean } | undefined }) {
   if (!course) return (
     <div className="lp-hero-learning" aria-label="S Learning course experience">
       <div className="lp-hero-learning-head"><span className="lp-hero-learning-mark"><Icon d="M4 5.5c3.5-1.1 6.8-.5 10 1.5v14c-3.2-2-6.5-2.6-10-1.5v-14Zm16 0c-3.5-1.1-6.8-.5-10 1.5v14c3.2-2 6.5-2.6 10-1.5v-14Z" /></span><b>S Learning</b><span>Learning platform</span></div>
@@ -32,7 +32,7 @@ function FeaturedCourse({ course }: { course: { id: number; title: string; autho
         <Img src={course.coverUrl ?? courseCover(course.category)} alt={`Course cover: ${course.title}`} cls="lp-hero-featured-image" eager />
         <div className="lp-hero-featured-art-overlay" aria-hidden="true">
           <span className="lp-hero-art-label">Featured course</span>
-          {course.has_free_preview && <span className="lp-hero-art-preview">Preview available</span>}
+          {course.has_public_toc_preview && <span className="lp-hero-art-preview">Contents preview</span>}
         </div>
       </div>
       <div className="lp-hero-featured-body">
@@ -45,7 +45,7 @@ function FeaturedCourse({ course }: { course: { id: number; title: string; autho
           <span>{course.level}</span>
           <span>{course.lessons} lessons</span>
           <span>{course.minutes} min</span>
-          {course.has_free_preview && <span>Free preview</span>}
+          {course.has_public_toc_preview && <span>Contents preview</span>}
           {course.rewardEligible && <span>Reward eligible</span>}
         </div>
         <span className="lp-hero-featured-link">Explore course <span aria-hidden="true">→</span></span>
@@ -104,7 +104,7 @@ export default async function Landing() {
                 <Link className="btn lp-cta-ghost" href="/courses">Browse all courses</Link>
               </div>
               <div className="lp-trust fade-up in" style={{ transitionDelay: '320ms' }}>
-                <span>Free preview lessons</span>
+                <span>Public contents previews</span>
                 <span>Certificates included</span>
                 <span>Reward eligible courses</span>
               </div>
@@ -155,7 +155,7 @@ export default async function Landing() {
         <div className="wrap">
           <p className="lp-trust-strip-label">Designed for practical learning</p>
           <div className="lp-trust-logos">
-            {['Mobile-friendly learning', 'Preview lessons on selected courses', 'Verifiable course certificates', 'Rewards on eligible courses', 'Ghana & Nigeria'].map(badge => (
+            {['Mobile-friendly learning', 'Public table-of-contents previews', 'Account activation unlocks all courses', 'Verifiable course certificates', 'Ghana & Nigeria'].map(badge => (
               <span key={badge} className="lp-trust-badge">{badge}</span>
             ))}
           </div>

@@ -34,9 +34,11 @@ export const listCourses = (o: CourseQuery) => cached('courses:' + JSON.stringif
     : o.duration === 'medium' ? { minutes: { gt: 60, lte: 180 } }
       : o.duration === 'long' ? { minutes: { gt: 180 } } : {};
   const language = o.language?.trim().slice(0, 64);
-  // "Free" courses offer at least one preview lesson; "Paid" courses require activation first.
-  const access: Prisma.CourseWhereInput = o.access === 'free' ? { lessons: { some: { preview: true } } }
-    : o.access === 'paid' ? { lessons: { none: { preview: true } } } : {};
+  const access: Prisma.CourseWhereInput = o.access === 'free'
+    ? { lessons: { some: { preview: true, kind: 'pdf', outlineStatus: 'ready' } } }
+    : o.access === 'paid'
+      ? { lessons: { none: { preview: true, kind: 'pdf', outlineStatus: 'ready' } } }
+      : {};
   const where: Prisma.CourseWhereInput = {
     published: true, ...(categoryId !== undefined ? { categoryId } : {}), ...(o.level ? { level: o.level } : {}),
     ...(language ? { language } : {}), ...duration, ...access,
@@ -45,9 +47,18 @@ export const listCourses = (o: CourseQuery) => cached('courses:' + JSON.stringif
   const orderBy: Prisma.CourseOrderByWithRelationInput[] = o.sort === 'rating' ? [{ rating: 'desc' }, { ratingCount: 'desc' }] : o.sort === 'popular' ? [{ enrolments: 'desc' }] : [{ id: 'desc' }];
   const [total, rows] = await Promise.all([
     prisma.course.count({ where }),
-    prisma.course.findMany({ where, orderBy, take: limit, skip: offset, include: { category: { select: { name: true } }, _count: { select: { lessons: true, quizzes: true } }, lessons: { select: { preview: true } } } })
+    prisma.course.findMany({ where, orderBy, take: limit, skip: offset, include: { category: { select: { name: true } }, _count: { select: { lessons: true, quizzes: true } }, lessons: { select: { kind: true, preview: true, pdfOutline: true, outlineStatus: true } } } })
   ]);
-  return { total, items: rows.map(({ category, _count, description, learnPoints, lessons, ...c }) => ({ ...c, description: description?.slice(0, 160) ?? null, category: category?.name ?? null, lessons: _count.lessons, has_free_preview: lessons.some(l => l.preview), quiz_count: _count.quizzes })) };
+  return { total, items: rows.map(({ category, _count, description, learnPoints: _learnPoints, lessons, priceGhs: _priceGhs, priceNgn: _priceNgn, ...c }) => ({
+    ...c,
+    description: description?.slice(0, 160) ?? null,
+    category: category?.name ?? null,
+    lessons: _count.lessons,
+    has_public_toc_preview: lessons.some(l =>
+      l.kind === 'pdf' && l.preview && l.outlineStatus === 'ready' && !!publicPdfOutline(l.pdfOutline, true),
+    ),
+    quiz_count: _count.quizzes,
+  })) };
 });
 export const getCourseLanguages = () => cached('course_languages', 300, async () => {
   const rows = await prisma.course.findMany({
@@ -86,13 +97,15 @@ export const getCourse = async (id: number) => {
     },
   }) : null;
   if (!c) return fail(404, 'Course not found.');
-  const { category, learnPoints, skills, lessons, _count, ...rest } = c;
+  const { category, learnPoints, skills, lessons, _count, priceGhs: _priceGhs, priceNgn: _priceNgn, ...rest } = c;
   return {
     ...rest, category: category?.name ?? null, learn_points: (learnPoints as string[]) || [], skills: skills.split(',').map(s => s.trim()).filter(Boolean),
-    is_free: lessons.some(l => l.preview), quiz_count: _count.quizzes,
+    has_public_toc_preview: lessons.some(l =>
+      l.kind === 'pdf' && l.preview && l.outlineStatus === 'ready' && !!publicPdfOutline(l.pdfOutline, true),
+    ), quiz_count: _count.quizzes,
     lessons: lessons.map(({ quiz, pdfOutline: rawOutline, outlineStatus, ...lesson }) => {
-      const publicOutline = outlineStatus === 'ready'
-        ? publicPdfOutline(rawOutline, lesson.preview)
+      const publicOutline = lesson.kind === 'pdf' && lesson.preview && outlineStatus === 'ready'
+        ? publicPdfOutline(rawOutline, true)
         : null;
       return {
         ...lesson,

@@ -37,5 +37,5 @@ export interface UpcomingLearning {
 export interface CourseItem {
   id: number; title: string; author: string | null; description?: string | null; cover_url: string | null; minutes: number; level: string; rating: number; rating_count: number;
   reward_eligible: boolean; enrolments?: number; category?: string | null; lessons?: number; percent?: number; completed_at?: string | null; cert_code?: string | null;
-  has_free_preview?: boolean; quiz_count?: number; priceGhs?: number | null; priceNgn?: number | null;
+  has_public_toc_preview?: boolean; quiz_count?: number;
 }
