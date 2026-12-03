@@ -54,7 +54,7 @@ const paystack: Provider = {
   }
 };
 
-export { MOMO_NETWORK };
+
 // Local development stand-in: no money moves. A dev-only button and a delayed fake payout complete the flow.
 const mock: Provider = {
   name: 'mock', live: false,
