@@ -1,7 +1,8 @@
-// Payment provider adapters. Flutterwave covers GH, NG, KE, TZ.
+// Payment provider adapters. Paystack covers cards, mobile money and bank in Ghana (GHS) and Nigeria (NGN).
+// To add another provider later, write another object with the same shape and return it from provider().
 import crypto from 'node:crypto';
 
-const SK = process.env.FLUTTERWAVE_SECRET_KEY;
+const SK = process.env.PAYSTACK_SECRET_KEY;
 export const LIVE = !!SK && process.env.PAYMENT_PROVIDER !== 'mock';
 
 export class ProviderError extends Error { constructor(m: string, public http: number) { super(m); } }
@@ -19,107 +20,41 @@ export interface Provider {
   parseWebhook(b: any): { kind: 'payment' | 'transfer'; reference: string; status: PayStatus; amount?: number; currency?: string } | null;
 }
 
-async function fw(path: string, method = 'GET', body?: object): Promise<any> {
-  const r = await fetch('https://api.flutterwave.com/v3' + path, { method, headers: { Authorization: 'Bearer ' + SK, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
+async function ps(path: string, method = 'GET', body?: object): Promise<any> {
+  const r = await fetch('https://api.paystack.co' + path, { method, headers: { Authorization: 'Bearer ' + SK, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok || d.status === 'error') throw new ProviderError(d.message || 'Payment provider error', r.status);
+  if (!r.ok || d.status === false) throw new ProviderError(d.message || 'Payment provider error', r.status);
   return d.data;
 }
+const CHANNELS: Record<string, string[]> = { GHS: ['mobile_money', 'card'], NGN: ['card', 'bank', 'bank_transfer', 'ussd'] };
+const COUNTRY: Record<string, string> = { GH: 'ghana', NG: 'nigeria' };
 
-// Flutterwave currency -> payment methods
-const FW_PAYMENT_OPTIONS: Record<string, string> = {
-  GHS: 'mobilemoneyghan,card',
-  NGN: 'card,banktransfer,ussd',
-  KES: 'mobilemoneykenya,card',
-  TZS: 'mobilemoneytanzania,card',
-};
-// Flutterwave country code for bank list
-const FW_COUNTRY: Record<string, string> = { GH: 'GH', NG: 'NG', KE: 'KE', TZ: 'TZ' };
-// Mobile money network codes per method name
-const FW_MOMO_NETWORK: Record<string, string> = {
-  'MTN Mobile Money': 'MTN',
-  'Telecel Cash': 'VDF',
-  'AirtelTigo Money': 'ATL',
-  'M-Pesa Kenya': 'MPesa',
-  'M-Pesa Tanzania': 'Mpesa',
-  'Tigo Pesa': 'Tigo',
-  'Airtel Money Tanzania': 'Airtel',
-};
-
-const flutterwave: Provider = {
-  name: 'flutterwave', live: true,
+const paystack: Provider = {
+  name: 'paystack', live: true,
   async initialize({ reference, amount, currency, email, callbackUrl, metadata }) {
-    const d = await fw('/payments', 'POST', {
-      tx_ref: reference,
-      amount: amount / 100, // Flutterwave uses major units
-      currency,
-      redirect_url: callbackUrl,
-      customer: { email },
-      payment_options: FW_PAYMENT_OPTIONS[currency] ?? 'card',
-      meta: metadata,
-    });
-    return { url: d.link };
+    const d = await ps('/transaction/initialize', 'POST', { reference, amount, currency, email, callback_url: callbackUrl, channels: CHANNELS[currency], metadata });
+    return { url: d.authorization_url };
   },
   async verify(reference) {
-    const d = await fw(`/transactions/verify_by_reference?tx_ref=${encodeURIComponent(reference)}`);
-    const status: PayStatus = d.status === 'successful' ? 'success' : ['failed', 'cancelled'].includes(d.status) ? 'failed' : 'pending';
-    // Flutterwave returns major units — convert back to minor
-    return { status, amount: Math.round((d.amount ?? 0) * 100), currency: d.currency ?? '' };
+    const d = await ps('/transaction/verify/' + encodeURIComponent(reference));
+    return { status: d.status === 'success' ? 'success' : ['failed', 'abandoned', 'reversed'].includes(d.status) ? 'failed' : 'pending', amount: d.amount, currency: d.currency };
   },
-  async banks(country) {
-    const d = await fw(`/banks/${FW_COUNTRY[country] ?? country}`);
-    return (Array.isArray(d) ? d : []).map((b: any) => ({ name: b.name, code: String(b.code) }));
-  },
-  async resolve({ account_number, bank_code }) {
-    const d = await fw(`/accounts/resolve`, 'POST', { account_number, account_bank: bank_code });
-    return { account_name: d.account_name ?? null };
-  },
-  async createRecipient({ type, name, account_number, bank_code, currency }) {
-    const isMomo = type === 'mobile_money';
-    const d = await fw('/transfers/beneficiaries', 'POST', isMomo
-      ? { account_type: 'mobile_money_wallet', account_number, mobile_money_network: bank_code, currency, beneficiary_name: name }
-      : { account_type: 'bank_account', account_number, account_bank: bank_code, currency, beneficiary_name: name });
-    return String(d.id);
-  },
-  async transfer({ reference, amount, recipient, reason }) {
-    const d = await fw('/transfers', 'POST', {
-      account_bank: 'beneficiary',
-      beneficiary_id: Number(recipient),
-      amount: amount / 100, // major units
-      narration: reason,
-      reference,
-      debit_currency: 'NGN', // Flutterwave debits from your balance currency
-    });
-    const status = d.status === 'SUCCESSFUL' ? 'success' : d.status === 'FAILED' ? 'failed' : 'pending';
-    return { status };
-  },
-  async verifyTransfer(reference) {
-    const d = await fw(`/transfers?reference=${encodeURIComponent(reference)}`);
-    const row = Array.isArray(d) ? d[0] : d;
-    const status: PayStatus = row?.status === 'SUCCESSFUL' ? 'success' : row?.status === 'FAILED' ? 'failed' : 'pending';
-    return { status };
-  },
-  verifyWebhook(raw, sig) {
-    const secret = process.env.FLUTTERWAVE_WEBHOOK_SECRET || SK!;
-    const x = crypto.createHmac('sha256', secret).update(raw).digest('hex');
-    const g = sig || '';
-    return g.length === x.length && crypto.timingSafeEqual(Buffer.from(g), Buffer.from(x));
-  },
+  async banks(country) { const d = await ps(`/bank?country=${COUNTRY[country]}&perPage=200`); return d.filter((b: any) => b.type !== 'mobile_money' && !b.is_deleted).map((b: any) => ({ name: b.name, code: b.code })); },
+  async resolve({ account_number, bank_code }) { const d = await ps(`/bank/resolve?account_number=${encodeURIComponent(account_number)}&bank_code=${encodeURIComponent(bank_code)}`); return { account_name: d.account_name }; },
+  async createRecipient(a) { return (await ps('/transferrecipient', 'POST', a)).recipient_code; },
+  async transfer({ reference, amount, recipient, reason }) { const d = await ps('/transfer', 'POST', { source: 'balance', amount, recipient, reason, reference }); return { status: d.status }; },
+  async verifyTransfer(reference) { const d = await ps('/transfer/verify/' + encodeURIComponent(reference)); return { status: d.status === 'success' ? 'success' : ['failed', 'reversed'].includes(d.status) ? 'failed' : 'pending' }; },
+  verifyWebhook(raw, sig) { const x = crypto.createHmac('sha512', SK!).update(raw).digest('hex'), g = sig || ''; return g.length === x.length && crypto.timingSafeEqual(Buffer.from(g), Buffer.from(x)); },
   parseWebhook(b) {
     const d = b?.data || {};
-    if (b?.event === 'charge.completed' && d.status === 'successful')
-      return { kind: 'payment', reference: d.tx_ref, status: 'success', amount: Math.round((d.amount ?? 0) * 100), currency: d.currency };
-    if (b?.event === 'charge.completed' && ['failed', 'cancelled'].includes(d.status))
-      return { kind: 'payment', reference: d.tx_ref, status: 'failed', amount: Math.round((d.amount ?? 0) * 100), currency: d.currency };
-    if (b?.event === 'transfer.completed' && d.status === 'SUCCESSFUL')
-      return { kind: 'transfer', reference: d.reference, status: 'success' };
-    if (b?.event === 'transfer.completed' && d.status === 'FAILED')
-      return { kind: 'transfer', reference: d.reference, status: 'failed' };
+    if (b?.event === 'charge.success') return { kind: 'payment', reference: d.reference, status: 'success', amount: d.amount, currency: d.currency };
+    if (b?.event === 'transfer.success') return { kind: 'transfer', reference: d.reference, status: 'success' };
+    if (b?.event === 'transfer.failed' || b?.event === 'transfer.reversed') return { kind: 'transfer', reference: d.reference, status: 'failed' };
     return null;
-  },
+  }
 };
 
-export { FW_MOMO_NETWORK as MOMO_NETWORK };
+export { MOMO_NETWORK };
 // Local development stand-in: no money moves. A dev-only button and a delayed fake payout complete the flow.
 const mock: Provider = {
   name: 'mock', live: false,
@@ -128,4 +63,4 @@ const mock: Provider = {
   async createRecipient() { return 'MOCK_RCP'; }, async transfer() { return { status: 'pending' }; }, async verifyTransfer() { return { status: 'pending' }; },
   verifyWebhook() { return false; }, parseWebhook() { return null; }
 };
-export const provider = (): Provider => (LIVE ? flutterwave : mock);
+export const provider = (): Provider => (LIVE ? paystack : mock);

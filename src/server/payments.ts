@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from './db';
 import { CUR, APP_URL, PROD, audit, balances, cached, cfg, clearCache, fail, limit, lockUser, move, notify, safeEqual } from './core';
-import { provider, ProviderError, MOMO_NETWORK, type PayStatus } from './providers';
+import { provider, ProviderError, type PayStatus } from './providers';
 import { member, pub, Res } from './router';
 
 // ---------- activation payments ----------
@@ -72,7 +72,7 @@ if (process.env.ENABLE_DEV_ROUTES === 'true' && !PROD) {
 }
 
 // ---------- withdrawals ----------
-const MOMO = MOMO_NETWORK;
+const MOMO: Record<string, string> = { 'MTN Mobile Money': 'MTN', 'Telecel Cash': 'VOD', 'AirtelTigo Money': 'ATL' };
 export async function finishWithdrawal(id: number, ok: boolean, note?: string | null) {
   return prisma.$transaction(async tx => {
     const r = await tx.withdrawal.updateMany({ where: { id, status: { in: ['processing', 'review'] } }, data: { status: ok ? 'completed' : 'failed', note: note ?? null } });
@@ -180,11 +180,11 @@ member('POST', '/withdrawals', async c => {
 });
 
 // ---------- provider webhook ----------
-pub('POST', '/webhooks/flutterwave', async c => {
+pub('POST', '/webhooks/paystack', async c => {
   const P = provider(), raw = await c.text();
-  if (!P.live || !P.verifyWebhook(raw, c.req.headers.get('verif-hash'))) return new Res({ error: 'Bad signature.' }, 401);
+  if (!P.live || !P.verifyWebhook(raw, c.req.headers.get('x-paystack-signature'))) return new Res({ error: 'Bad signature.' }, 401);
   const ev = P.parseWebhook(JSON.parse(raw || '{}'));
   if (ev?.kind === 'payment') await confirmPayment(ev.reference, ev.amount ?? 0, ev.currency ?? '', ev.status);
   if (ev?.kind === 'transfer') { const w = await prisma.withdrawal.findFirst({ where: { providerRef: ev.reference } }); if (w) await finishWithdrawal(w.id, ev.status === 'success', ev.status === 'success' ? null : 'Provider reported failure'); }
-  return { ok: true };
+  return { ok: true }; // always 200 once the signature is valid
 });
