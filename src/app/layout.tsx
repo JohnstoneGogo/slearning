@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { SpeedInsights } from '@vercel/speed-insights/next';
 import Providers from '@/components/Providers';
 import Header from '@/components/Header';
 import HeaderScroll from '@/components/HeaderScroll';
@@ -32,6 +33,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           <Header name={s.name} categories={categories.map(({ id, name }) => ({ id, name }))} /><HeaderScroll /><PageLoader />
           <main id="main" tabIndex={-1}>{children}</main>
           <Footer />
+          <SpeedInsights />
         </Providers>
       </body>
     </html>

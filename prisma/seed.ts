@@ -12,7 +12,7 @@ async function main() {
   const S = (key: string, value: object | string | number) => prisma.setting.create({ data: { key, value } });
   await S('site', { name: 'S Learning', tagline: 'Learn new skills. Unlock new opportunities.', support_email: 'support@example.com', phone: '+233 00 000 0000',
     address: 'Your business address, City, Country', hours: 'Mon-Fri, 8am-5pm GMT', whatsapp_url: 'https://whatsapp.com/channel/REPLACE_ME',
-    video_url: '', video_poster: '', logo_url: '', stat_learners: '', stat_courses: '', stat_countries: '' });
+    video_url: '', video_poster: '', walkthrough_video_url: '', walkthrough_poster: '', logo_url: '', stat_learners: '', stat_courses: '', stat_countries: '' });
   // PRICES are placeholders in minor units (5000 = GHS 50.00 / NGN 50.00). Edit them in the CMS > Settings.
   await S('activation_fee', { GH: 5000, NG: 500000 });
   await S('referral_reward', { GH: 1000, NG: 100000 });

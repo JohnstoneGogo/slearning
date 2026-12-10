@@ -74,7 +74,6 @@ export default async function Landing() {
   const reviews = (Array.isArray(cfg.reviews) ? cfg.reviews : []).filter(isHomepageReview);
   const visibleFacts = facts.filter(f => f.title.trim() && f.body.trim() && !/\b(?:replace this|placeholder text)\b/i.test(`${f.title} ${f.body}`));
   const visibleCategories = cats.filter(c => c.count > 0).slice(0, 6);
-  const walkthroughUrl = s.walkthrough_video_url || s.video_url;
   const stats = [
     ...(learnerCount > 0 ? [[learnerCount.toLocaleString(), 'Registered learners']] : []),
     ...(pop.total > 0 ? [[pop.total.toLocaleString(), 'Published courses']] : []),
@@ -189,7 +188,7 @@ export default async function Landing() {
       </section>
 
       {/* ── SEE HOW IT WORKS (VIDEO) ── */}
-      {walkthroughUrl && <section className="lp-section" id="walkthrough">
+      <section className="lp-section" id="walkthrough">
         <div className="wrap">
           <Animate><div className="lp-section-label">Walkthrough</div></Animate>
           <Animate delay={60}><h2 className="lp-section-title">See how Slearning works</h2></Animate>
@@ -198,7 +197,7 @@ export default async function Landing() {
             <WalkthroughVideo url={s.walkthrough_video_url || s.video_url} poster={s.walkthrough_poster || s.video_poster} />
           </div>
         </div>
-      </section>}
+      </section>
 
       {/* ── WHY CHOOSE US ── */}
       <section className="lp-section lp-alt" id="why">
