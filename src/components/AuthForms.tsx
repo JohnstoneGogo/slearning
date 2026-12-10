@@ -10,44 +10,124 @@ const COUNTRIES = [
   { code: 'GH', name: 'Ghana', dialCode: '+233' },
   { code: 'NG', name: 'Nigeria', dialCode: '+234' },
 ] as const;
-const DIAL = Object.fromEntries(COUNTRIES.map(country => [country.code, country.dialCode])) as Record<string, string>;
+const DIAL = Object.fromEntries(COUNTRIES.map(c => [c.code, c.dialCode])) as Record<string, string>;
+
 function useForm<T extends Record<string, string>>(init: T) {
   const [v, setV] = useState(init), [err, setErr] = useState(''), [busy, setBusy] = useState(false);
   const bind = (k: keyof T) => ({ name: String(k), value: v[k], onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setV(x => ({ ...x, [k]: e.target.value })) });
   const submit = (fn: (v: T) => Promise<void>) => async (e: React.FormEvent) => { e.preventDefault(); setErr(''); setBusy(true); try { await fn(v); } catch (x) { setErr(errMsg(x)); } setBusy(false); };
   return { v, bind, err, busy, submit };
 }
-const Shell = ({ children }: { children: React.ReactNode }) => <div className="wrap"><section>{children}</section></div>;
 
-export function LoginForm() {
-  const f = useForm({ identifier: '', password: '' }), { refresh } = useAuth(), router = useRouter(), sp = useSearchParams(), [show, setShow] = useState(false);
-  return <Shell><form className="card formcard" onSubmit={f.submit(async v => { await api('/auth/login', { body: v }); await refresh(); router.push(sp.get('next') || '/dashboard'); })}>
-    <h2>Log in</h2><label>Username or email<input {...f.bind('identifier')} required autoComplete="username" /></label>
-    <label>Password<input {...f.bind('password')} type={show ? 'text' : 'password'} required autoComplete="current-password" /></label>
-    <label className="row" style={{ fontWeight: 400 }}><input type="checkbox" checked={show} onChange={e => setShow(e.target.checked)} style={{ width: 'auto', minHeight: 0 }} /> Show password</label>
-    <p className="err" role="alert">{f.err}</p><button className="btn primary block" disabled={f.busy}>Log in</button>
-    <GoogleSignInButton />
-    <p className="muted"><Link href="/forgot">Forgot password?</Link> · New here? <Link href="/signup">Sign up</Link></p></form></Shell>;
+const Shell = ({ children }: { children: React.ReactNode }) => (
+  <div className="wrap"><section>{children}</section></div>
+);
+
+type Mode = 'login' | 'signup' | 'otp';
+
+function AuthPanel({ initial }: { initial: 'login' | 'signup' }) {
+  const [mode, setMode] = useState<Mode>(initial);
+  const [animKey, setAnimKey] = useState(0);
+  const sp = useSearchParams(), { refresh } = useAuth(), router = useRouter();
+  const fl = useForm({ identifier: '', password: '' });
+  const fs = useForm({ username: '', full_name: '', email: '', country: 'GH', phone: '', referrer_id: sp.get('ref') || '', password: '', confirm_password: '' });
+  const [show, setShow] = useState(false);
+  const [userId, setUserId] = useState<number | null>(null);
+  const [otp, setOtp] = useState(''), [otpErr, setOtpErr] = useState(''), [otpBusy, setOtpBusy] = useState(false);
+
+  const switchTo = (next: 'login' | 'signup') => {
+    if (next === mode) return;
+    setMode(next);
+    setAnimKey(k => k + 1);
+  };
+
+  const submitOtp = async (e: React.FormEvent) => {
+    e.preventDefault(); setOtpErr(''); setOtpBusy(true);
+    try {
+      await api('/auth/otp/verify', { body: { user_id: userId, code: otp } });
+      await refresh();
+      router.push(sp.get('next') || '/dashboard');
+    } catch (x) { setOtpErr(errMsg(x)); setOtpBusy(false); }
+  };
+
+  return (
+    <div className="auth-panel-wrap">
+      {mode !== 'otp' && (
+        <div className="auth-toggle-bar">
+          <button type="button" className={`auth-toggle-btn${mode === 'login' ? ' active' : ''}`} onClick={() => switchTo('login')}>Log in</button>
+          <button type="button" className={`auth-toggle-btn${mode === 'signup' ? ' active' : ''}`} onClick={() => switchTo('signup')}>Sign up</button>
+        </div>
+      )}
+
+      <div key={animKey} className="card formcard auth-panel auth-slide-in">
+        {mode === 'otp' && userId ? (
+          <form onSubmit={submitOtp}>
+            <div className="auth-icon">📧</div>
+            <h2>Check your email</h2>
+            <p className="muted">We sent a 6-digit code to your email. Enter it to complete login.</p>
+            <label>Login code
+              <input value={otp} onChange={e => setOtp(e.target.value)} required minLength={6} maxLength={6} inputMode="numeric" autoComplete="one-time-code" autoFocus />
+            </label>
+            <p className="err" role="alert">{otpErr}</p>
+            <button className="btn primary block" disabled={otpBusy}>{otpBusy ? 'Verifying…' : 'Verify code'}</button>
+            <p className="muted" style={{ textAlign: 'center', marginTop: 12 }}>
+              <button type="button" className="auth-back-btn" onClick={() => { setUserId(null); setMode('login'); setAnimKey(k => k + 1); }}>← Back to login</button>
+            </p>
+          </form>
+        ) : mode === 'login' ? (
+          <form onSubmit={fl.submit(async v => {
+            const r = await api<{ needs_otp: boolean; user_id: number }>('/auth/login', { body: v });
+            if (r.needs_otp) { setUserId(r.user_id); setMode('otp'); setAnimKey(k => k + 1); }
+          })}>
+            <div className="auth-icon">👋</div>
+            <h2>Welcome back</h2>
+            <p className="muted">Log in to continue learning.</p>
+            <label>Username or email<input {...fl.bind('identifier')} required autoComplete="username" /></label>
+            <label>Password<input {...fl.bind('password')} type={show ? 'text' : 'password'} required autoComplete="current-password" /></label>
+            <label className="row" style={{ fontWeight: 400 }}>
+              <input type="checkbox" checked={show} onChange={e => setShow(e.target.checked)} style={{ width: 'auto', minHeight: 0 }} /> Show password
+            </label>
+            <p className="err" role="alert">{fl.err}</p>
+            <button className="btn primary block" disabled={fl.busy}>{fl.busy ? 'Logging in…' : 'Log in'}</button>
+            <GoogleSignInButton />
+            <p className="muted" style={{ textAlign: 'center' }}><Link href="/forgot">Forgot password?</Link></p>
+          </form>
+        ) : (
+          <form onSubmit={fs.submit(async v => {
+            let p = v.phone.replace(/[\s-]/g, '');
+            if (!p.startsWith('+')) p = DIAL[v.country] + p.replace(/^0/, '');
+            await api('/auth/register', { body: { ...v, phone: p } });
+            await refresh();
+            router.push('/verify?sent=1');
+          })}>
+            <div className="auth-icon">🚀</div>
+            <h2>Create your account</h2>
+            <p className="muted">Join thousands of learners today.</p>
+            <label>Username<input {...fs.bind('username')} required autoComplete="username" pattern="[A-Za-z0-9_]{3,20}" title="3-20 letters, numbers or underscores" /></label>
+            <label>Full name<input {...fs.bind('full_name')} required autoComplete="name" /></label>
+            <label>Email address<input {...fs.bind('email')} type="email" required autoComplete="email" /></label>
+            <label>Country<select {...fs.bind('country')}>{COUNTRIES.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}</select></label>
+            <label>WhatsApp number
+              <span className="phone-field">
+                <span className="phone-dial" aria-label="Country calling code">{DIAL[fs.v.country]}</span>
+                <input {...fs.bind('phone')} type="tel" required placeholder="Phone number" autoComplete="tel-national" />
+              </span>
+            </label>
+            <label>Referrer ID (optional)<input {...fs.bind('referrer_id')} /></label>
+            <label>Password<input {...fs.bind('password')} type="password" required minLength={8} autoComplete="new-password" /><small className="muted">At least 8 characters, with a letter and a number.</small></label>
+            <label>Confirm password<input {...fs.bind('confirm_password')} type="password" required autoComplete="new-password" /></label>
+            <p className="err" role="alert">{fs.err}</p>
+            <button className="btn primary block" disabled={fs.busy} aria-busy={fs.busy}>{fs.busy ? 'Creating account…' : 'Create account'}</button>
+            <GoogleSignInButton label="Sign up with Google" />
+          </form>
+        )}
+      </div>
+    </div>
+  );
 }
 
-export function SignupForm() {
-  const sp = useSearchParams(), f = useForm({ username: '', full_name: '', email: '', country: 'GH', phone: '', referrer_id: sp.get('ref') || '', password: '', confirm_password: '' }), { refresh } = useAuth(), router = useRouter();
-  return <Shell><form className="card formcard" onSubmit={f.submit(async v => {
-    let p = v.phone.replace(/[\s-]/g, ''); if (!p.startsWith('+')) p = DIAL[v.country] + p.replace(/^0/, '');
-    await api('/auth/register', { body: { ...v, phone: p } }); await refresh(); router.push('/verify?sent=1'); })}>
-    <h2>Create your account</h2>
-    <label>Username<input {...f.bind('username')} required autoComplete="username" pattern="[A-Za-z0-9_]{3,20}" title="3-20 letters, numbers or underscores" /></label>
-    <label>Full name<input {...f.bind('full_name')} required autoComplete="name" /></label>
-    <label>Email address<input {...f.bind('email')} type="email" required autoComplete="email" /></label>
-    <label>Country<select {...f.bind('country')}>{COUNTRIES.map(country => <option key={country.code} value={country.code}>{country.name}</option>)}</select></label>
-    <label>WhatsApp number<span className="phone-field"><span className="phone-dial" aria-label="Country calling code">{DIAL[f.v.country]}</span><input {...f.bind('phone')} type="tel" required placeholder="Phone number" autoComplete="tel-national" /></span></label>
-    <label>Referrer ID (optional)<input {...f.bind('referrer_id')} /></label>
-    <label>Password<input {...f.bind('password')} type="password" required minLength={8} autoComplete="new-password" /><small className="muted">At least 8 characters, with a letter and a number.</small></label>
-    <label>Confirm password<input {...f.bind('confirm_password')} type="password" required autoComplete="new-password" /></label>
-    <p className="err" role="alert">{f.err}</p><button className="btn primary block" disabled={f.busy} aria-busy={f.busy}>{f.busy ? 'Creating account…' : 'Create account'}</button>
-    <GoogleSignInButton label="Sign up with Google" />
-    <p className="muted">Already a member? <Link href="/login">Log in</Link></p></form></Shell>;
-}
+export function LoginForm() { return <Shell><AuthPanel initial="login" /></Shell>; }
+export function SignupForm() { return <Shell><AuthPanel initial="signup" /></Shell>; }
 
 export function ForgotForm() {
   const f = useForm({ email: '' }), [done, setDone] = useState('');

@@ -21,7 +21,11 @@ interface Prog { done: number[]; completed: boolean }
 export default function Learn({ id }: { id: string }) {
   const { me, toast } = useRequireAuth(), router = useRouter(), want = useSearchParams().get('lesson');
   const [c, setC] = useState<Course | null>(null), [p, setP] = useState<Prog | null>(null), [lesson, setLesson] = useState<Full | null>(null), [locked, setLocked] = useState(''), [cert, setCert] = useState<string | null>(null), [busy, setBusy] = useState(false);
-  useEffect(() => { if (me) Promise.all([api<Course>('/courses/' + id), api<Prog>(`/courses/${id}/me`)]).then(([a, b]) => { setC(a); setP(b); }).catch(e => toast(errMsg(e))); }, [me?.id, id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!me) return;
+    if (me.status !== 'activated') { router.replace('/activate'); return; }
+    Promise.all([api<Course>('/courses/' + id), api<Prog>(`/courses/${id}/me`)]).then(([a, b]) => { setC(a); setP(b); }).catch(e => toast(errMsg(e)));
+  }, [me?.id, id]); // eslint-disable-line react-hooks/exhaustive-deps
   const cur = c && p ? c.lessons.find(l => String(l.id) === want) || c.lessons.find(l => !p.done.includes(l.id)) || c.lessons[0] : null;
   useEffect(() => { if (!cur) return; setLesson(null); setLocked(''); setCert(null); api<Full>('/lessons/' + cur.id).then(setLesson).catch(e => setLocked(errMsg(e))); }, [cur?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!me || !c || !p) return <div className="wrap"><div className="skel" style={{ height: 300, marginTop: 24 }} /></div>;

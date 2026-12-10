@@ -31,6 +31,7 @@
     "@supabase/supabase-js": "^2.118.0",
     "@vercel/speed-insights": "^2.1.1",
     "bcryptjs": "^3.0.3",
+    "framer-motion": "^15.0.2",
     "jose": "^6.2.12",
     "next": "^15.5.27",
     "nodemailer": "^10.0.14",

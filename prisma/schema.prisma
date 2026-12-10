@@ -31,6 +31,8 @@ model User {
   deadlineAt    DateTime
   avatarUrl     String?
   tokenVersion  Int      @default(0)
+  otpCode       String?
+  otpExpiresAt  DateTime?
 
   tokens        Token[]
   enrollments   Enrollment[]

@@ -1,25 +1,38 @@
 'use client';
-import { useEffect, useRef } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 
-export default function Animate({ children, className = '', delay = 0, style = {} }: {
-  children: React.ReactNode; className?: string; delay?: number; style?: React.CSSProperties;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = ref.current; if (!el) return;
-    // If already in view on mount (e.g. above the fold), animate immediately
-    const ob = new IntersectionObserver(
-      ([e]) => { if (e.isIntersecting) { el.classList.add('in'); ob.disconnect(); } },
-      { threshold: 0.05, rootMargin: '0px 0px -20px 0px' }
-    );
-    ob.observe(el);
-    // Fallback: if still not visible after 800ms, show anyway
-    const t = setTimeout(() => { el.classList.add('in'); ob.disconnect(); }, 800);
-    return () => { ob.disconnect(); clearTimeout(t); };
-  }, []);
+interface AnimateProps {
+  children: React.ReactNode;
+  className?: string;
+  delay?: number;
+  style?: React.CSSProperties;
+  from?: 'up' | 'left' | 'right' | 'scale';
+}
+
+export default function Animate({ children, className = '', delay = 0, style = {}, from = 'up' }: AnimateProps) {
+  const reduced = useReducedMotion();
+
+  const variants = {
+    hidden: reduced ? { opacity: 0 } : {
+      opacity: 0,
+      y: from === 'up' ? 28 : 0,
+      x: from === 'left' ? -28 : from === 'right' ? 28 : 0,
+      scale: from === 'scale' ? 0.94 : 1,
+    },
+    visible: { opacity: 1, y: 0, x: 0, scale: 1 },
+  };
+
   return (
-    <div ref={ref} className={`fade-up ${className}`} style={{ transitionDelay: `${delay}ms`, ...style }}>
+    <motion.div
+      className={className}
+      style={style}
+      initial="hidden"
+      whileInView="visible"
+      viewport={{ once: true, margin: '-40px' }}
+      transition={{ duration: reduced ? 0.15 : 0.55, delay: delay / 1000, ease: [0.22, 1, 0.36, 1] }}
+      variants={variants}
+    >
       {children}
-    </div>
+    </motion.div>
   );
 }

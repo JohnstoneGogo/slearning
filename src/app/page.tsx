@@ -1,323 +1,348 @@
 import Link from 'next/link';
 import { getCategories, getConfig, getFacts, getRegisteredLearnerCount, listCourses } from '@/server/data';
 import { CourseCard, courseCover, Img, Stars } from '@/components/bits';
-import VideoHero from '@/components/VideoHero';
-import WalkthroughVideo from '@/components/WalkthroughVideo';
+import HeroVideo from '@/components/HeroVideo';
 import Animate from '@/components/Animate';
+import MotionStats from '@/components/MotionStats';
 
 export const dynamic = 'force-dynamic';
 
-const Icon = ({ d }: { d: string }) => (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
+interface HomepageReview { name: string; country?: string; rating: number; text: string }
+function isHomepageReview(v: unknown): v is HomepageReview {
+  if (typeof v !== 'object' || v === null) return false;
+  const r = v as Record<string, unknown>;
+  return typeof r.name === 'string' && !!r.name.trim()
+    && typeof r.rating === 'number' && r.rating >= 1 && r.rating <= 5
+    && typeof r.text === 'string' && !!r.text.trim()
+    && !/replace with a genuine learner review/i.test(r.text);
+}
+
+const CheckIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
 );
 
-function FeaturedCourse({ course }: { course: { id: number; title: string; author: string | null; description: string | null; category: string | null; coverUrl: string | null; level: string; minutes: number; lessons: number; has_public_toc_preview: boolean; rewardEligible: boolean } | undefined }) {
-  if (!course) return (
-    <div className="lp-hero-learning" aria-label="S Learning course experience">
-      <div className="lp-hero-learning-head"><span className="lp-hero-learning-mark"><Icon d="M4 5.5c3.5-1.1 6.8-.5 10 1.5v14c-3.2-2-6.5-2.6-10-1.5v-14Zm16 0c-3.5-1.1-6.8-.5-10 1.5v14c3.2-2 6.5-2.6 10-1.5v-14Z" /></span><b>S Learning</b><span>Learning platform</span></div>
-      <div className="lp-hero-learning-body">
-        <span className="lp-hero-learning-kicker">YOUR LEARNING JOURNEY</span>
-        <h2>Learn at your pace.<br />Build skills that last.</h2>
-        <div className="lp-hero-learning-steps">
-          <div><b>01</b><span>Choose a course</span></div>
-          <div><b>02</b><span>Learn step by step</span></div>
-          <div><b>03</b><span>Earn a certificate</span></div>
-        </div>
-      </div>
-    </div>
-  );
-  return (
-    <Link className="lp-hero-featured" href={`/courses/${course.id}`}>
-      <div className="lp-hero-featured-art">
-        <Img src={course.coverUrl ?? courseCover(course.category)} alt={`Course cover: ${course.title}`} cls="lp-hero-featured-image" eager />
-        <div className="lp-hero-featured-art-overlay" aria-hidden="true">
-          <span className="lp-hero-art-label">Featured course</span>
-          {course.has_public_toc_preview && <span className="lp-hero-art-preview">Contents preview</span>}
-        </div>
-      </div>
-      <div className="lp-hero-featured-body">
-        <span className="lp-hero-learning-kicker">{course.category || 'POPULAR COURSE'}</span>
-        <h2>{course.title}</h2>
-        {course.author && <p className="lp-hero-featured-author">By {course.author}</p>}
-        {course.description && <p className="lp-hero-featured-description">{course.description}</p>}
-        <div className="lp-hero-featured-meta">
-          {course.category && <span>{course.category}</span>}
-          <span>{course.level}</span>
-          <span>{course.lessons} lessons</span>
-          <span>{course.minutes} min</span>
-          {course.has_public_toc_preview && <span>Contents preview</span>}
-          {course.rewardEligible && <span>Reward eligible</span>}
-        </div>
-        <span className="lp-hero-featured-link">Explore course <span aria-hidden="true">→</span></span>
-      </div>
-    </Link>
-  );
-}
-
-interface HomepageReview { name: string; country?: string; rating: number; text: string }
-
-function isHomepageReview(value: unknown): value is HomepageReview {
-  if (typeof value !== 'object' || value === null) return false;
-  const review = value as Record<string, unknown>;
-  return typeof review.name === 'string' && !!review.name.trim()
-    && (review.country === undefined || typeof review.country === 'string')
-    && typeof review.rating === 'number' && review.rating >= 1 && review.rating <= 5
-    && typeof review.text === 'string' && !!review.text.trim()
-    && !/replace with a genuine learner review/i.test(review.text);
-}
+const FAQ_ITEMS = [
+  { q: 'How do I register?', a: 'Click "Sign up free", enter your name, email, country and WhatsApp number, then verify your email address. Registration is free.' },
+  { q: 'How do courses work?', a: 'Each course contains lessons — video, text or eBook format. Work through them at your own pace. Complete all lessons to earn your certificate.' },
+  { q: 'How do eBooks work?', a: 'eBooks are structured PDF lessons with a table of contents, page-by-page reading, and section knowledge checks. A contents preview is available before activation.' },
+  { q: 'How do I earn a certificate?', a: 'Complete every lesson in a course and meet the course requirements. Your certificate is generated automatically and is verifiable online.' },
+  { q: 'How are certificates verified?', a: 'Each certificate has a unique code. Anyone can verify it at slearning-one.vercel.app/certificate/[code].' },
+  { q: 'How do rewards work?', a: 'Eligible learners can earn rewards after completing qualifying courses. Rewards are credited to your account balance and can be withdrawn via mobile money or bank transfer. Eligibility rules apply.' },
+  { q: 'Which countries are supported?', a: 'S Learning currently supports Ghana (GHS) and Nigeria (NGN). Payment options vary by country.' },
+];
 
 export default async function Landing() {
   const [cfg, facts, cats, pop, learnerCount] = await Promise.all([
-    getConfig(), getFacts(), getCategories(), listCourses({ sort: 'popular', limit: 4 }), getRegisteredLearnerCount()
+    getConfig(), getFacts(), getCategories(),
+    listCourses({ sort: 'popular', limit: 4 }),
+    getRegisteredLearnerCount(),
   ]);
   const s = cfg.site;
   const reviews = (Array.isArray(cfg.reviews) ? cfg.reviews : []).filter(isHomepageReview);
-  const visibleFacts = facts.filter(f => f.title.trim() && f.body.trim() && !/\b(?:replace this|placeholder text)\b/i.test(`${f.title} ${f.body}`));
   const visibleCategories = cats.filter(c => c.count > 0).slice(0, 6);
-  const stats = [
-    ...(learnerCount > 0 ? [[learnerCount.toLocaleString(), 'Registered learners']] : []),
-    ...(pop.total > 0 ? [[pop.total.toLocaleString(), 'Published courses']] : []),
-    ...(cfg.countries.length > 0 ? [[String(cfg.countries.length), 'Supported countries']] : []),
-    ['Verifiable', 'Course certificates']
+  const visibleFacts = facts.filter(f =>
+    f.title.trim() && f.body.trim() &&
+    !/\b(?:replace this|placeholder text)\b/i.test(`${f.title} ${f.body}`)
+  );
+
+  const stats: { value: string; label: string }[] = [
+    ...(learnerCount > 0 ? [{ value: learnerCount.toLocaleString() + '+', label: 'Registered learners' }] : []),
+    ...(pop.total > 0 ? [{ value: pop.total.toLocaleString() + '+', label: 'Published courses' }] : []),
+    ...(cfg.countries.length > 0 ? [{ value: String(cfg.countries.length), label: 'Countries supported' }] : []),
+    { value: '100%', label: 'Verifiable certificates' },
   ];
 
   return (
     <>
       {/* ── HERO ── */}
-      <div className="lp-hero-bg">
-        <div className="wrap">
-          <div className="lp-hero">
-            <div className="lp-hero-text">
-              <div className="lp-hero-pill fade-up in" style={{ transitionDelay: '40ms' }}>Learning and rewards for Ghana and Nigeria</div>
-              <h1 className="lp-h1 fade-up in" style={{ transitionDelay: '80ms' }}>Learn New Skills.<br />Earn Certificates.<br />Build Your Future.</h1>
-              <p className="muted lp-sub fade-up in" style={{ transitionDelay: '160ms' }}>
-                Practical eBooks and courses with verifiable certificates — plus a reward programme for eligible learners in Ghana and Nigeria.
-              </p>
-              <form className="lp-search-bar fade-up in" action="/courses" method="get" style={{ transitionDelay: '210ms' }}>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-                <input name="q" type="search" placeholder="Search courses, topics, skills…" aria-label="Search courses" />
-                <button className="btn primary" type="submit">Search</button>
-              </form>
-              <div className="row fade-up in" style={{ transitionDelay: '260ms' }}>
-                <Link className="btn primary lp-cta" href="/signup">Start learning</Link>
-                <Link className="btn lp-cta-ghost" href="/courses">Browse all courses</Link>
-              </div>
-              <div className="lp-trust fade-up in" style={{ transitionDelay: '320ms' }}>
-                <span>Public contents previews</span>
-                <span>Certificates included</span>
-                <span>Reward eligible courses</span>
-              </div>
-            </div>
-            <div className="lp-hero-vid fade-up in" style={{ transitionDelay: '120ms' }}>
-              {s.video_url
-                ? <VideoHero url={s.video_url} poster={s.video_poster} />
-                : <FeaturedCourse course={pop.items[0]} />
-              }
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ── STATS ── */}
-      {stats.length > 0 && <section className="lp-stats-section">
-        <div className="wrap">
-          <div className="lp-stats">
-            {stats.map(([v, l], i) => (
-              <div key={l} className="lp-stat-item fade-up in" style={{ transitionDelay: `${i * 80}ms` }}>
-                <b>{v}</b><span>{l}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>}
-
-      {/* ── POPULAR COURSES ── */}
-      {pop.items.length > 0 && <section className="lp-section lp-popular-section">
-        <div className="wrap">
-          <div className="lp-section-head">
+      <section className="sl-hero">
+        <div className="wrap sl-hero-inner">
+          <div className="sl-hero-text">
             <Animate>
-              <div className="lp-section-label">Trending</div>
-              <h2 className="lp-section-title">Popular right now</h2>
+              <p className="sl-eyebrow">LEARN · GROW · ACHIEVE</p>
             </Animate>
-            <Animate><Link href="/courses?sort=popular" className="btn">See more →</Link></Animate>
+            <Animate delay={60}>
+              <h1 className="sl-h1">
+                Learn New Skills.<br />
+                Build Your Future.
+              </h1>
+            </Animate>
+            <Animate delay={120}>
+              <p className="sl-hero-desc">
+                Explore practical eBooks and professional courses, earn verifiable certificates and unlock opportunities to grow your knowledge and skills.
+              </p>
+            </Animate>
+            <Animate delay={180}>
+              <div className="sl-hero-ctas">
+                <Link className="btn primary sl-btn-primary" href="/courses">Explore Courses</Link>
+                <a className="btn sl-btn-ghost" href="#how">How It Works</a>
+              </div>
+            </Animate>
+            <Animate delay={240}>
+              <ul className="sl-trust-list">
+                <li><CheckIcon /><span>Practical learning resources</span></li>
+                <li><CheckIcon /><span>Verifiable certificates</span></li>
+                <li><CheckIcon /><span>Rewards for eligible learners</span></li>
+              </ul>
+            </Animate>
           </div>
-          <div className="grid">
-            {pop.items.map((c, i) => (
-              <Animate key={c.id} delay={i * 70}><CourseCard c={c} /></Animate>
-            ))}
-          </div>
-        </div>
-      </section>}
-
-      {/* ── TRUST STRIP ── */}
-      <section className="lp-trust-strip">
-        <div className="wrap">
-          <p className="lp-trust-strip-label">Designed for practical learning</p>
-          <div className="lp-trust-logos">
-            {['Mobile-friendly learning', 'Public table-of-contents previews', 'Account activation unlocks all courses', 'Verifiable course certificates', 'Ghana & Nigeria'].map(badge => (
-              <span key={badge} className="lp-trust-badge">{badge}</span>
-            ))}
-          </div>
+          <Animate delay={80} className="sl-hero-video">
+            <HeroVideo url={s.video_url} poster={s.video_poster} />
+          </Animate>
         </div>
       </section>
 
-      {/* ── HOW IT WORKS ── */}
-      <section className="lp-section" id="how">
-        <div className="wrap lp-how-wrap">
-          <div className="lp-how-head">
-            <Animate><div className="lp-section-label">How it works</div></Animate>
-            <Animate delay={60}><h2 className="lp-section-title">Start learning in four steps</h2></Animate>
-            <Animate delay={100}><p className="muted lp-section-sub">No experience needed. Sign up today and start your first course in minutes.</p></Animate>
-            <Animate delay={160}><Link className="btn primary" href="/signup" style={{ marginTop: '1.5rem', display: 'inline-flex' }}>Create free account →</Link></Animate>
+      {/* ── STATS ── */}
+      {stats.length > 0 && (
+        <section className="sl-stats-bar">
+          <div className="wrap sl-stats-inner">
+            <MotionStats stats={stats} />
           </div>
-          <div className="lp-steps">
+        </section>
+      )}
+
+      {/* ── COURSES ── */}
+      {pop.items.length > 0 && (
+        <section className="sl-section" id="courses">
+          <div className="wrap">
+            <div className="sl-section-head">
+              <Animate>
+                <p className="sl-label">Course catalogue</p>
+                <h2 className="sl-h2">Explore Learning Opportunities</h2>
+                <p className="sl-section-desc">Discover courses and resources designed to help you build practical knowledge and develop new skills.</p>
+              </Animate>
+              <Animate><Link href="/courses" className="btn sl-btn-outline">View all courses →</Link></Animate>
+            </div>
+            <div className="grid">
+              {pop.items.map((c, i) => (
+                <Animate key={c.id} delay={i * 60}><CourseCard c={c} /></Animate>
+              ))}
+            </div>
+            {visibleCategories.length > 0 && (
+              <>
+                <Animate style={{ marginTop: '2.5rem' }}>
+                  <p className="sl-label">Browse by topic</p>
+                  <h3 className="sl-h3">Course categories</h3>
+                </Animate>
+                <div className="grid" style={{ marginTop: '1rem' }}>
+                  {visibleCategories.map((c, i) => (
+                    <Animate key={c.id} delay={i * 50}>
+                      <Link className="card flat sl-cat-card" href={`/courses?cat=${c.id}`}>
+                        <Img src={c.thumbUrl} alt={c.name} />
+                        <div className="body">
+                          <h4 style={{ margin: '0 0 4px', fontSize: '1rem' }}>{c.name}</h4>
+                          <span className="tag">{c.count} course{c.count !== 1 ? 's' : ''}</span>
+                        </div>
+                      </Link>
+                    </Animate>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* ── HOW IT WORKS ── */}
+      <section className="sl-section sl-alt" id="how">
+        <div className="wrap">
+          <div className="sl-section-head sl-center">
+            <Animate>
+              <p className="sl-label">How it works</p>
+              <h2 className="sl-h2">Start Learning in Four Steps</h2>
+              <p className="sl-section-desc">No experience needed. Sign up today and start your first course in minutes.</p>
+            </Animate>
+          </div>
+          <div className="sl-steps">
             {[
-              ['01', 'Register', 'Sign up free with your name, country, and WhatsApp number. No credit card required.'],
-              ['02', 'Learn', 'Browse courses, watch lessons, read eBooks, and complete activities at your own pace.'],
-              ['03', 'Pass & Certify', 'Complete all lessons and meet the course requirements to earn your certificate.'],
-              ['04', 'Earn & Withdraw', 'Eligible learners earn rewards credited to their account, withdrawable via mobile money or bank.'],
-            ].map(([num, title, desc], i) => (
-              <Animate key={title} delay={i * 80} className="lp-step-card">
-                <div className="lp-step-num">{num}</div>
-                <h3>{title}</h3>
-                <p className="muted" style={{ margin: 0, fontSize: '.95rem' }}>{desc}</p>
+              { n: '01', title: 'Create your account', desc: 'Sign up free with your name, country and WhatsApp number. No credit card required.', icon: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8' },
+              { n: '02', title: 'Explore courses and eBooks', desc: 'Browse the catalogue, preview course contents and start learning at your own pace.', icon: 'M4 5.5c3.5-1.1 6.8-.5 10 1.5v14c-3.2-2-6.5-2.6-10-1.5v-14Zm16 0c-3.5-1.1-6.8-.5-10 1.5v14c3.2-2 6.5-2.6 10-1.5v-14Z' },
+              { n: '03', title: 'Complete sections and assessments', desc: 'Work through lessons, pass knowledge checks and track your progress as you go.', icon: 'M9 11l3 3L22 4 M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11' },
+              { n: '04', title: 'Earn certificates and rewards', desc: 'Complete a course to earn a verifiable certificate. Eligible learners can also earn rewards.', icon: 'M12 15l-2 5 2-1 2 1-2-5 M8.5 8.5a3.5 3.5 0 1 0 7 0 3.5 3.5 0 0 0-7 0 M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z' },
+            ].map((step, i) => (
+              <Animate key={step.n} delay={i * 80} className="sl-step">
+                <div className="sl-step-num">{step.n}</div>
+                <div className="sl-step-icon">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={step.icon} /></svg>
+                </div>
+                <h3 className="sl-step-title">{step.title}</h3>
+                <p className="sl-step-desc">{step.desc}</p>
               </Animate>
             ))}
           </div>
+          <Animate delay={200} className="sl-center" style={{ marginTop: '2.5rem' }}>
+            <Link className="btn primary sl-btn-primary" href="/signup">Create free account →</Link>
+          </Animate>
         </div>
       </section>
 
-      {/* ── SEE HOW IT WORKS (VIDEO) ── */}
-      <section className="lp-section" id="walkthrough">
+      {/* ── CERTIFICATES AND REWARDS ── */}
+      <section className="sl-section" id="why">
         <div className="wrap">
-          <Animate><div className="lp-section-label">Walkthrough</div></Animate>
-          <Animate delay={60}><h2 className="lp-section-title">See how Slearning works</h2></Animate>
-          <Animate delay={100}><p className="muted lp-section-sub">A short tour of signing up, learning, earning certificates, and rewards.</p></Animate>
-          <div style={{ marginTop: '2rem', maxWidth: '860px', marginInline: 'auto' }}>
-            <WalkthroughVideo url={s.walkthrough_video_url || s.video_url} poster={s.walkthrough_poster || s.video_poster} />
+          <div className="sl-cert-grid">
+            <Animate className="sl-cert-text">
+              <p className="sl-label">Certificates and rewards</p>
+              <h2 className="sl-h2">Recognised Learning Outcomes</h2>
+              <p className="sl-section-desc">Every completed course earns you a verifiable certificate. Eligible learners on qualifying courses can also earn rewards.</p>
+              <ul className="sl-check-list">
+                <li><CheckIcon /><span>Verifiable certificate for every completed course</span></li>
+                <li><CheckIcon /><span>Unique certificate code — verifiable by anyone online</span></li>
+                <li><CheckIcon /><span>Structured learning with section knowledge checks</span></li>
+                <li><CheckIcon /><span>Rewards available for eligible learners on qualifying courses</span></li>
+                <li><CheckIcon /><span>Withdraw earnings via mobile money or bank transfer</span></li>
+              </ul>
+              <p className="sl-disclaimer">Rewards are subject to eligibility and verification. Not all courses are reward-eligible. Withdrawal times depend on payment providers.</p>
+              <div className="sl-hero-ctas" style={{ marginTop: '1.5rem' }}>
+                <Link className="btn primary sl-btn-primary" href="/signup">Get started</Link>
+                <Link className="btn sl-btn-outline" href="/faq">Learn more</Link>
+              </div>
+            </Animate>
+            <Animate delay={100} className="sl-cert-preview">
+              <div className="sl-cert-card">
+                <div className="sl-cert-card-head">
+                  <span className="sl-cert-badge">✓ Certificate of Completion</span>
+                </div>
+                <div className="sl-cert-card-body">
+                  <p className="sl-cert-label">This certifies that</p>
+                  <p className="sl-cert-name">Your Name Here</p>
+                  <p className="sl-cert-label">has successfully completed</p>
+                  <p className="sl-cert-course">Course Title</p>
+                  <div className="sl-cert-divider" />
+                  <div className="sl-cert-footer">
+                    <div><span className="sl-cert-label">Issued by</span><b>S Learning</b></div>
+                    <div><span className="sl-cert-label">Verified</span><b>Online</b></div>
+                  </div>
+                </div>
+              </div>
+            </Animate>
           </div>
         </div>
       </section>
 
       {/* ── WHY CHOOSE US ── */}
-      <section className="lp-section lp-alt" id="why">
+      <section className="sl-section sl-alt">
         <div className="wrap">
-          <Animate><div className="lp-section-label">Why S Learning</div></Animate>
-          <Animate delay={60}><h2 className="lp-section-title">Built for African learners</h2></Animate>
-          <Animate delay={100}><p className="muted lp-section-sub">Everything you need to grow your skills and earn rewards — designed for Ghana and Nigeria.</p></Animate>
-          <div className="lp-features" style={{ marginTop: '2.5rem' }}>
+          <div className="sl-section-head sl-center">
+            <Animate>
+              <p className="sl-label">Why S Learning</p>
+              <h2 className="sl-h2">Built for African Learners</h2>
+              <p className="sl-section-desc">Everything you need to grow your skills — designed for Ghana and Nigeria.</p>
+            </Animate>
+          </div>
+          <div className="sl-features">
             {[
-              ['Certified Learning', 'Complete course requirements to earn a verifiable certificate you can share.', 'M4 4h16v16H4z M8 8h8 M8 12h5 M8 16h3'],
-              ['Rewards', 'Eligible learners can earn rewards credited directly to their account.', 'M12 3v18 M17 7.5c0-1.4-2.2-2.5-5-2.5S7 6.1 7 7.5 9.2 10 12 10s5 1.1 5 2.5-2.2 2.5-5 2.5-5-1.1-5-2.5'],
-              ['Mobile Learning', 'Learn from your phone with a platform designed for smaller screens.', 'M7 2h10v20H7z M11 18h2'],
-              ['Secure Payments', 'Payments and earnings are recorded through your account.', 'M3 6h18v12H3z M3 10h18 M7 15h3'],
-              ['Local Payments', 'Payment options include mobile money and bank transfer, depending on your country.', 'M3 10h18 M5 10V6l7-3 7 3v4 M5 10v9 M10 10v9 M14 10v9 M19 10v9 M3 21h18'],
-              ['Referral Bonuses', 'Eligible referrals can earn a bonus when they activate their accounts.', 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M20 8v6 M23 11h-6'],
-            ].map(([title, desc, icon], i) => (
-              <Animate key={title as string} delay={i * 60} className="lp-feature-card">
-                <span className="lp-feature-icon"><Icon d={icon as string} /></span>
-                <h3>{title}</h3>
-                <p className="muted" style={{ margin: 0, fontSize: '.95rem' }}>{desc}</p>
+              { icon: 'M4 4h16v16H4z M8 8h8 M8 12h5 M8 16h3', title: 'Practical Courses', desc: 'Courses and eBooks focused on real, applicable knowledge you can use immediately.' },
+              { icon: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', title: 'Secure Platform', desc: 'Your account, payments and earnings are protected with industry-standard security.' },
+              { icon: 'M7 2h10v20H7z M11 18h2', title: 'Mobile Friendly', desc: 'Learn from your phone with a platform designed for smaller screens and slower connections.' },
+              { icon: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M23 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75', title: 'Referral Programme', desc: 'Invite friends and earn a bonus when they activate their accounts. Eligibility rules apply.' },
+              { icon: 'M3 10h18 M5 10V6l7-3 7 3v4 M5 10v9 M19 10v9', title: 'Local Payments', desc: 'Pay via mobile money or bank transfer — whatever works best in your country.' },
+              { icon: 'M12 3v18 M17 7.5c0-1.4-2.2-2.5-5-2.5S7 6.1 7 7.5 9.2 10 12 10s5 1.1 5 2.5-2.2 2.5-5 2.5-5-1.1-5-2.5', title: 'Flexible Learning', desc: 'No deadlines, no pressure. Learn at your own pace and revisit content whenever you need.' },
+            ].map((f, i) => (
+              <Animate key={f.title} delay={i * 60} className="sl-feature">
+                <div className="sl-feature-icon">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={f.icon} /></svg>
+                </div>
+                <h3 className="sl-feature-title">{f.title}</h3>
+                <p className="sl-feature-desc">{f.desc}</p>
               </Animate>
             ))}
           </div>
         </div>
       </section>
 
-      {/* ── CATEGORIES ── */}
-      {visibleCategories.length > 0 && <section className="lp-section lp-alt" id="courses">
-        <div className="wrap">
-          <div className="lp-section-head">
-            <Animate>
-              <div className="lp-section-label">Topics</div>
-              <h2 className="lp-section-title">Browse by topic</h2>
-            </Animate>
-            <Animate><Link href="/courses" className="btn">All courses →</Link></Animate>
-          </div>
-          <div className="grid">
-            {visibleCategories.map((c, i) => (
-              <Animate key={c.id} delay={i * 60}>
-                <Link className="card flat lp-cat-card" href={`/courses?cat=${c.id}`} style={{ textDecoration: 'none', display: 'block' }}>
-                  <Img src={c.thumbUrl} alt={c.name} />
-                  <div className="body">
-                    <h3>{c.name}</h3>
-                    <span className="tag">{c.count} eBooks</span>
+      {/* ── TESTIMONIALS ── */}
+      {reviews.length > 0 && (
+        <section className="sl-section" id="reviews">
+          <div className="wrap">
+            <div className="sl-section-head sl-center">
+              <Animate>
+                <p className="sl-label">Testimonials</p>
+                <h2 className="sl-h2">What Learners Say</h2>
+              </Animate>
+            </div>
+            <div className="grid">
+              {reviews.map((r, i) => (
+                <Animate key={i} delay={i * 70} className="sl-review">
+                  <Stars r={r.rating} />
+                  <p className="sl-review-text">&ldquo;{r.text}&rdquo;</p>
+                  <div className="sl-reviewer">
+                    <span className="sl-reviewer-av">{r.name.charAt(0).toUpperCase()}</span>
+                    <div>
+                      <b className="sl-reviewer-name">{r.name}</b>
+                      {r.country && <span className="sl-reviewer-country">{r.country}</span>}
+                    </div>
                   </div>
-                </Link>
-              </Animate>
-            ))}
+                </Animate>
+              ))}
+            </div>
           </div>
-        </div>
-      </section>}
-
-      {/* ── REVIEWS ── */}
-      {reviews.length > 0 && <section className="lp-section lp-alt" id="reviews">
-        <div className="wrap">
-          <Animate><div className="lp-section-label">Testimonials</div></Animate>
-          <Animate delay={60}><h2 className="lp-section-title">What learners say</h2></Animate>
-          <div className="grid" style={{ marginTop: '2rem' }}>
-            {reviews.map((r, i) => (
-              <Animate key={i} delay={i * 80} className="lp-review-card">
-                <Stars r={r.rating} />
-                <p style={{ margin: '12px 0' }}>&ldquo;{r.text}&rdquo;</p>
-                <div className="lp-reviewer"><b>{r.name}</b>{r.country && <span className="tag">{r.country}</span>}</div>
-              </Animate>
-            ))}
-          </div>
-        </div>
-      </section>}
+        </section>
+      )}
 
       {/* ── DID YOU KNOW ── */}
-      {visibleFacts.length > 0 && <section className="lp-section">
-        <div className="wrap">
-          <Animate><div className="lp-section-label">Insights</div></Animate>
-          <Animate delay={60}><h2 className="lp-section-title">Did you know?</h2></Animate>
-          <div className="facts" style={{ marginTop: '2rem' }}>
-            {visibleFacts.map((f, i) => (
-              <Animate key={f.id} delay={i * 80} style={{ display: 'contents' }}>
-                <div className="card flat lp-fact-card">
-                  <Img src={f.imageUrl} alt="illustration" />
-                  <div className="body">
-                    <h3>{f.title}</h3>
-                    <p>{f.body}</p>
-                    <Link className="btn sm" href={f.linkUrl || '/courses'}>Discover more</Link>
+      {visibleFacts.length > 0 && (
+        <section className="sl-section sl-alt">
+          <div className="wrap">
+            <Animate>
+              <p className="sl-label">Insights</p>
+              <h2 className="sl-h2">Did You Know?</h2>
+            </Animate>
+            <div className="facts" style={{ marginTop: '1.5rem' }}>
+              {visibleFacts.map((f, i) => (
+                <Animate key={f.id} delay={i * 70} style={{ display: 'contents' }}>
+                  <div className="card flat">
+                    <Img src={f.imageUrl} alt="illustration" />
+                    <div className="body">
+                      <h3>{f.title}</h3>
+                      <p className="muted">{f.body}</p>
+                      <Link className="btn sm" href={f.linkUrl || '/courses'}>Discover more →</Link>
+                    </div>
                   </div>
-                </div>
+                </Animate>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ── FAQ ── */}
+      <section className="sl-section" id="faq">
+        <div className="wrap sl-faq-wrap">
+          <Animate>
+            <p className="sl-label">FAQ</p>
+            <h2 className="sl-h2">Frequently Asked Questions</h2>
+            <p className="sl-section-desc">Everything you need to know about S Learning.</p>
+          </Animate>
+          <div className="sl-faq-list">
+            {FAQ_ITEMS.map((item, i) => (
+              <Animate key={i} delay={i * 40} className="sl-faq-item">
+                <details className="sl-faq-details">
+                  <summary className="sl-faq-q">{item.q}</summary>
+                  <p className="sl-faq-a">{item.a}</p>
+                </details>
               </Animate>
             ))}
           </div>
-        </div>
-      </section>}
-
-      {/* ── CTA BANNER ── */}
-      <section className="lp-cta-section">
-        <div className="wrap">
-          <Animate className="lp-cta-banner">
-            <div>
-              <h2 style={{ color: '#fff', margin: '0 0 8px' }}>Ready to start learning?</h2>
-              <p style={{ color: 'rgba(255,255,255,.75)', margin: 0 }}>Create an account to explore courses and start learning.</p>
-            </div>
-            <div className="row">
-              <Link className="btn lp-cta-white" href="/signup">Create free account</Link>
-              {s.whatsapp_url && <a className="btn lp-cta-outline" target="_blank" rel="noopener noreferrer" href={s.whatsapp_url}>Join WhatsApp</a>}
-            </div>
+          <Animate delay={100} style={{ marginTop: '1.5rem' }}>
+            <Link href="/faq" className="btn sl-btn-outline">View all FAQs →</Link>
           </Animate>
         </div>
       </section>
 
-      {/* ── CONTACT ── */}
-      <section className="lp-section" id="contact">
-        <div className="wrap">
-          <Animate><div className="lp-section-label">Support</div></Animate>
-          <Animate delay={60}>
-            <h2 className="lp-section-title">Need help?</h2>
-            <p className="muted" style={{ marginBottom: '1.5rem' }}>Browse our help pages or reach out directly.</p>
-          </Animate>
-          <Animate delay={120}>
-            <div className="row">
-              <Link className="btn primary" href="/faq">Read the FAQ</Link>
-              <Link className="btn" href="/p/help">Help centre</Link>
-              <Link className="btn" href="/contact">Contact us</Link>
+      {/* ── FINAL CTA ── */}
+      <section className="sl-cta-section">
+        <div className="wrap sl-cta-inner">
+          <Animate>
+            <p className="sl-cta-eyebrow">Join thousands of learners</p>
+            <h2 className="sl-cta-h2">Your Next Opportunity Starts With Learning.</h2>
+            <p className="sl-cta-desc">Take the next step towards building your knowledge, skills and future.</p>
+            <div className="sl-hero-ctas" style={{ justifyContent: 'center' }}>
+              <Link className="btn sl-cta-btn-primary" href="/signup">Start Learning Today</Link>
+              {s.whatsapp_url && (
+                <a className="btn sl-cta-btn-ghost" href={s.whatsapp_url} target="_blank" rel="noopener noreferrer">
+                  Join WhatsApp
+                </a>
+              )}
             </div>
           </Animate>
         </div>

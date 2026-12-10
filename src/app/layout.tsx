@@ -4,6 +4,7 @@ import Providers from '@/components/Providers';
 import Header from '@/components/Header';
 import HeaderScroll from '@/components/HeaderScroll';
 import Footer from '@/components/Footer';
+import ConditionalFooter from '@/components/ConditionalFooter';
 import PageLoader from '@/components/PageLoader';
 import { getCategories, getConfig } from '@/server/data';
 import './globals.css';
@@ -32,7 +33,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <Providers>
           <Header name={s.name} categories={categories.map(({ id, name }) => ({ id, name }))} /><HeaderScroll /><PageLoader />
           <main id="main" tabIndex={-1}>{children}</main>
-          <Footer />
+          <ConditionalFooter><Footer /></ConditionalFooter>
           <SpeedInsights />
         </Providers>
       </body>

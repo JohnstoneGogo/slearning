@@ -267,8 +267,25 @@ pub('POST', '/auth/login', async c => {
   const valid = await bcrypt.compare(String(raw.password || ''), hashToCheck);
   if (!u || !valid) fail(401, 'The username/email or password is incorrect.');
   if (u!.suspended) fail(403, 'This account is suspended. Contact support.');
-  if (u!.role === 'admin') await audit(u!.id, 'admin_login', { ip: c.ip, ua: c.req.headers.get('user-agent')?.slice(0, 120) });
-  return session(u!);
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const expiresAt = new Date(Date.now() + 10 * 60e3);
+  await prisma.user.update({ where: { id: u!.id }, data: { otpCode: code, otpExpiresAt: expiresAt } });
+  await mail(u!.email, 'Your login code', `Hi ${u!.fullName.split(' ')[0]},\n\nYour S Learning login code is: ${code}\n\nThis code expires in 10 minutes. Do not share it with anyone.`);
+  return new Res({ needs_otp: true, user_id: u!.id }, 200);
+});
+
+pub('POST', '/auth/otp/verify', async c => {
+  await limit('otp:' + c.ip, 10, 15 * 60e3);
+  const raw = await c.json() as Record<string, unknown>;
+  const userId = Number(raw.user_id), code = String(raw.code || '').trim();
+  if (!Number.isSafeInteger(userId) || userId < 1) fail(400, 'Invalid request.');
+  const u = await prisma.user.findUnique({ where: { id: userId } });
+  if (!u || !u.otpCode || !u.otpExpiresAt) fail(401, 'Code expired. Please log in again.');
+  if (u.otpExpiresAt < new Date()) { await prisma.user.update({ where: { id: u.id }, data: { otpCode: null, otpExpiresAt: null } }); fail(401, 'Code expired. Please log in again.'); }
+  if (u.otpCode !== code) fail(401, 'Incorrect code. Check your email and try again.');
+  await prisma.user.update({ where: { id: u.id }, data: { otpCode: null, otpExpiresAt: null } });
+  if (u.role === 'admin') await audit(u.id, 'admin_login', { ip: c.ip, ua: c.req.headers.get('user-agent')?.slice(0, 120) });
+  return session(u);
 });
 
 pub('POST', '/auth/logout', async () => new Res({ ok: true }, 200, { 'Set-Cookie': cookieHeader(null) }));
