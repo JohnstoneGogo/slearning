@@ -280,7 +280,8 @@ pub('POST', '/auth/otp/verify', async c => {
   const userId = Number(raw.user_id), code = String(raw.code || '').trim();
   if (!Number.isSafeInteger(userId) || userId < 1) fail(400, 'Invalid request.');
   const u = await prisma.user.findUnique({ where: { id: userId } });
-  if (!u || !u.otpCode || !u.otpExpiresAt) fail(401, 'Code expired. Please log in again.');
+  if (!u) return fail(401, 'Code expired. Please log in again.');
+  if (!u.otpCode || !u.otpExpiresAt) return fail(401, 'Code expired. Please log in again.');
   if (u.otpExpiresAt < new Date()) { await prisma.user.update({ where: { id: u.id }, data: { otpCode: null, otpExpiresAt: null } }); fail(401, 'Code expired. Please log in again.'); }
   if (u.otpCode !== code) fail(401, 'Incorrect code. Check your email and try again.');
   await prisma.user.update({ where: { id: u.id }, data: { otpCode: null, otpExpiresAt: null } });
