@@ -3,7 +3,7 @@ import type { Session } from '@supabase/supabase-js';
 import { z } from 'zod';
 import type { Prisma, User } from '@prisma/client';
 import { prisma } from '../db';
-import { CUR, APP_URL, audit, balances, cfg, clearCache, entry, fail, limit, lockUser, makeToken, notify, secret, signedPath, useToken } from '../core';
+import { CUR, APP_URL, audit, balances, cfg, clearCache, creditReferralReward, entry, fail, limit, lockUser, makeToken, notify, secret, signedPath, useToken } from '../core';
 import { authSessionIdFromRequest, registerAuthSession, userFrom } from '../auth';
 import { decryptPendingSession, encryptPendingSession, hashLoginCode, verifyLoginCode } from '../auth-challenge';
 import { mail } from '../mail';
@@ -15,9 +15,11 @@ import { createSupabaseAuthClient } from '../supabase-auth';
 import { supabaseAdmin } from '../supabase-admin';
 import * as data from '../data';
 import { readPdfOutline } from '../../lib/pdf-outline';
-import { canReadSectionPage, isTableOfContentsSection } from '../../lib/section-access';
-import { gradeSectionAttempt, isSectionUnlocked } from '../../lib/section-quiz';
+import { parsePdfPageScale } from '../../lib/pdf-render-options';
+import { canReadSectionPage, isTableOfContentsSection, publicPreviewSectionIndices } from '../../lib/section-access';
+import { gradeSectionAttempt, isSectionUnlocked, passMarkCount, allSectionQuizzesPassed } from '../../lib/section-quiz';
 import '../payments';
+import { trackEvent } from '../analytics';
 
 const sendVerify = async (u: User) =>
   mail(u.email, 'Verify your email',
@@ -235,6 +237,7 @@ pub('POST', '/auth/google', async c => {
     throw error;
   }
   await notify(prisma, user.id, 'Welcome', 'Your student account is ready. Complete activation to access your learning account.', '/activate');
+  trackEvent('signup_started', { userId: user.id, country: user.country });
   await registerAuthSession(user.id, body.access_token);
   return present(user);
 });
@@ -277,7 +280,7 @@ pub('POST', '/auth/register', async c => {
     });
   } catch (error) {
     const { error: deleteError } = await supabaseAdmin().auth.admin.deleteUser(created.user.id);
-    if (deleteError) console.error(JSON.stringify({ level: 'error', event: 'orphan_supabase_auth_user', id: created.user.id }));
+    if (deleteError) console.error(JSON.stringify({ level: 'error', event: 'orphan_supabase_auth_user', id: String(created.user.id).replace(/[\r\n]/g, ' ').slice(0, 100) }));
     throw error;
   }
 
@@ -290,6 +293,7 @@ pub('POST', '/auth/register', async c => {
 
   await notify(prisma, u.id, 'Welcome', 'Your account is created. Verify your email, then activate your account.', '/activate');
   void sendVerify(u).catch(e => console.error(JSON.stringify({ level: 'error', msg: 'sendVerify failed', ts: new Date().toISOString() })));
+  trackEvent('signup_started', { userId: u.id, country: u.country });
   return authenticatedSession(u, signedIn.session, 201);
 });
 
@@ -500,7 +504,6 @@ member('GET', '/me/referrals', async ({ user }) => ({
 }));
 
 member('POST', '/me/activate', async ({ user }) => {
-  const reward = await cfg<Record<string, number>>('referral_reward');
   await prisma.$transaction(async tx => {
     await lockUser(tx, user.id);
     const u = await tx.user.findUniqueOrThrow({ where: { id: user.id } });
@@ -510,16 +513,10 @@ member('POST', '/me/activate', async ({ user }) => {
     if (!(await tx.payment.updateMany({ where: { id: p!.id, consumed: false }, data: { consumed: true } })).count)
       fail(409, 'This payment was already used.');
     await tx.user.update({ where: { id: u.id }, data: { status: 'activated', eligible: true } });
-    const r = u.referrerId ? await tx.user.findFirst({ where: { id: u.referrerId, eligible: true } }) : null;
-    if (r) {
-      // H-03: record referral for admin review; reward goes to pending
-      await entry(tx, r.id, 'pending', reward[r.country], 'reward', 'REF-' + u.id);
-      await notify(tx, r.id, 'Referral reward pending', 'A member you referred activated. Your reward is pending validation.', '/earnings');
-      await audit(null, 'referral_reward_pending', { referrer: r.id, referred: u.id, ip: 'see_registration_audit' });
-    }
     await notify(tx, u.id, 'Account activated', 'Welcome aboard. All member features are unlocked.', '/dashboard');
   });
   await audit(user.id, 'activate');
+  trackEvent('activation_paid', { userId: user.id, country: user.country });
   return present(await prisma.user.findUniqueOrThrow({ where: { id: user.id } }));
 });
 
@@ -696,7 +693,7 @@ member('GET', '/lessons/:id/sections/progress', async ({ user, params }) => {
   };
 });
 
-pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req, ip }) => {
+pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req, ip, query }) => {
   const lessonId = Number(params.id);
   const sectionId = Number(params.sectionId);
   const pageNumber = Number(params.page);
@@ -724,14 +721,17 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req,
   const rlMax = hasFullAccess ? 120 : 20;
   await limit(rlKey, rlMax, 5 * 60e3);
 
+  const scale = parsePdfPageScale(query.get('scale'));
+  if (scale === null) fail(400, 'Invalid page image scale.');
+
   const outline = lesson.outlineStatus === 'ready' ? readPdfOutline(lesson.pdfOutline) : null;
   const pdfOutline = outline ?? fail(404, 'PDF section not found.');
   const section = pdfOutline.flat.find(item => item.id === sectionId)
     ?? fail(404, 'PDF section not found.');
   const sectionIndex = pdfOutline.flat.findIndex(item => item.id === sectionId);
-  const contentsSectionIndex = pdfOutline.flat.findIndex(item => isTableOfContentsSection(item.title));
-  const isContentsSection = sectionIndex === contentsSectionIndex;
-  const publicPreviewSection = lesson.preview && isContentsSection;
+  const previewIndices = lesson.preview ? publicPreviewSectionIndices(pdfOutline.flat) : new Set<number>();
+  const publicPreviewSection = previewIndices.has(sectionIndex);
+  const isContentsSection = isTableOfContentsSection(section.title);
 
   // Enrollment check: activated users must be enrolled in the course.
   // The public ToC preview is exempt — it is intentionally accessible without enrollment.
@@ -774,6 +774,7 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req,
     body: JSON.stringify({
       pdf_url: signedUrl,
       page: pageNumber,
+      scale,
       ...(watermarkText ? { watermark: watermarkText } : {}),
     }),
     signal: AbortSignal.timeout(90_000),
@@ -791,7 +792,7 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req,
     const body = upstream && typeof upstream === 'object' ? upstream as Record<string, unknown> : null;
     const message = body?.error ?? body?.message ?? body?.detail;
     const detail = typeof message === 'string'
-      ? message.replace(/https?:\/\/[^\s"'<>]+/gi, '[redacted URL]').replace(/Bearer\s+\S+/gi, 'Bearer [redacted]').slice(0, 300)
+      ? message.replace(/https?:\/\/[^\s"'<>]+/gi, '[redacted URL]').replace(/Bearer\s+\S+/gi, 'Bearer [redacted]').replace(/[\r\n]/g, ' ').slice(0, 300)
       : undefined;
     console.error(JSON.stringify({
       level: 'error',
@@ -813,6 +814,13 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req,
     }));
   }
 
+  if (hasFullAccess && user && pageNumber === section.start_page) {
+    const alreadyStarted = await prisma.sectionProgress.findUnique({
+      where: { userId_lessonId_sectionId: { userId: user.id, lessonId: lesson.id, sectionId } },
+      select: { lastPageViewed: true },
+    });
+    if (!alreadyStarted) trackEvent('section_started', { userId: user.id, country: user.country, meta: { lessonId, sectionId } });
+  }
   if (hasFullAccess && user && pageNumber === section.end_page) {
     await prisma.sectionProgress.upsert({
       where: { userId_lessonId_sectionId: { userId: user.id, lessonId: lesson.id, sectionId } },
@@ -861,8 +869,10 @@ member('GET', '/lessons/:id/sections/:sectionId/quiz', async ({ user, params }) 
     }
     return { id: question.id, prompt: question.prompt, options };
   });
+  const passPercent = 70;
   return {
-    pass_percent: 70,
+    pass_percent: passPercent,
+    pass_mark: passMarkCount(safeQuestions.length, passPercent),
     best_score: progress?.bestScore ?? 0,
     attempts: progress?.attempts ?? 0,
     completed: Boolean(progress?.completedAt),
@@ -970,6 +980,13 @@ member('POST', '/lessons/:id/sections/:sectionId/quiz/answer', async ({ user, pa
     where: { userId_lessonId_sectionId: { userId: user.id, lessonId, sectionId } },
     select: { bestScore: true, attempts: true, completedAt: true },
   });
+  trackEvent(passed ? 'quiz_passed' : 'quiz_failed', {
+    userId: user.id, country: user.country,
+    meta: { lessonId, sectionId, score: result!.percent },
+  });
+  if (passed && updated?.completedAt) {
+    trackEvent('section_completed', { userId: user.id, country: user.country, meta: { lessonId, sectionId } });
+  }
   return {
     feedback,
     score: result!.score,
@@ -981,6 +998,39 @@ member('POST', '/lessons/:id/sections/:sectionId/quiz/answer', async ({ user, pa
     attempts: updated?.attempts ?? 1,
     completed: Boolean(updated?.completedAt),
   };
+});
+
+// Explicitly complete a section that has no approved quiz questions.
+// Sections with questions must be completed by passing the quiz instead.
+member('POST', '/lessons/:id/sections/:sectionId/finish', async ({ user, params }) => {
+  const lessonId = Number(params.id);
+  const sectionId = Number(params.sectionId);
+  if (![lessonId, sectionId].every(Number.isSafeInteger) || lessonId < 1 || sectionId < 1) {
+    fail(400, 'Invalid lesson or section ID.');
+  }
+  const context = await loadPdfSection(lessonId, sectionId);
+  requireSectionAccess(user);
+  await requirePreviousSectionComplete(user.id, lessonId, context.outline.flat, context.index);
+  const progress = await prisma.sectionProgress.findUnique({
+    where: { userId_lessonId_sectionId: { userId: user.id, lessonId, sectionId } },
+    select: { lastPageViewed: true, completedAt: true },
+  });
+  if (!progress?.completedAt && (progress?.lastPageViewed ?? 0) < context.section.end_page!) {
+    fail(409, 'Read through the final page to finish this section.');
+  }
+  // Only allowed when there are no approved questions — quiz-gated sections must use the quiz route.
+  const questionCount = await prisma.quizQuestion.count({
+    where: { sectionLessonId: lessonId, sectionId, status: 'approved' },
+  });
+  if (questionCount > 0) fail(409, 'This section has a knowledge check. Pass the quiz to complete it.');
+  if (progress?.completedAt) return { completed: true };
+  await prisma.sectionProgress.upsert({
+    where: { userId_lessonId_sectionId: { userId: user.id, lessonId, sectionId } },
+    create: { userId: user.id, lessonId, sectionId, lastPageViewed: context.section.end_page, completedAt: new Date() },
+    update: { completedAt: new Date() },
+  });
+  trackEvent('section_completed', { userId: user.id, country: user.country, meta: { lessonId, sectionId } });
+  return { completed: true };
 });
 
 // ── Quizzes ──
@@ -1005,6 +1055,10 @@ member('POST', '/quizzes/:id/attempt', async ({ user, params, json }) => {
   const total = quiz.questions.length, percent = Math.round((score * 100) / total), passed = percent >= quiz.passPercent;
   const attempt = await prisma.quizAttempt.create({
     data: { quizId: quiz.id, userId: user.id, score, total, percent, passed, answers: graded.map(g => g.picked) },
+  });
+  trackEvent(passed ? 'quiz_passed' : 'quiz_failed', {
+    userId: user.id, country: user.country,
+    meta: { quizId: quiz.id, score: percent },
   });
   // A passed quiz marks its lesson complete, which is what drives course completion.
   if (passed) {
@@ -1076,7 +1130,22 @@ member('POST', '/lessons/:id/complete', async ({ user, params }) => {
   if (!isLessonInPublishedCourse(lesson)) fail(404, 'Lesson not found.');
   requireActivatedAccount(user);
   const l = lesson;
-  const courseReward = await cfg<Record<string, number>>('course_reward');
+
+  // For PDF lessons with a ready outline, every section that has approved quiz
+  // questions must be passed before the lesson can be marked complete.
+  if (l.kind === 'pdf' && l.outlineStatus === 'ready') {
+    const outline = readPdfOutline(l.pdfOutline);
+    if (outline) {
+      const sectionIds = outline.flat.map(s => s.id);
+      const allPassed = await allSectionQuizzesPassed(prisma, user.id, l.id, sectionIds);
+      if (!allPassed) fail(409, 'Pass all section knowledge checks before completing this lesson.');
+    }
+  }
+  const [courseReward, referralReward, sectionsThreshold] = await Promise.all([
+    cfg<Record<string, number>>('course_reward'),
+    cfg<Record<string, number>>('referral_reward'),
+    cfg<number>('referral_sections_threshold'),
+  ]);
   return prisma.$transaction(async tx => {
     const course = await tx.course.findFirst({ where: { id: l.courseId, published: true } })
       ?? fail(404, 'Lesson not found.');
@@ -1103,8 +1172,24 @@ member('POST', '/lessons/:id/complete', async ({ user, params }) => {
           await notify(tx, user.id, 'Course reward pending', `You completed "${course.title}". Your reward is pending validation.`, '/earnings');
         }
         await notify(tx, user.id, 'Certificate ready', `You completed "${course.title}".`, '/certificate/' + code);
+        const prevCerts = await tx.enrollment.count({ where: { userId: user.id, certCode: { not: null }, courseId: { not: l.courseId } } });
+        if (prevCerts === 0) trackEvent('first_certificate', { userId: user.id, country: user.country, meta: { courseId: l.courseId } });
+        // Referral reward: credit referrer on first course completion.
+        if (user.referrerId) {
+          await creditReferralReward(tx, user.referrerId, user.id, referralReward, 'course_complete');
+          trackEvent('referral_credited', { userId: user.referrerId, country: user.country, meta: { referredUserId: user.id } });
+        }
       }
       e = await tx.enrollment.findUniqueOrThrow({ where: key });
+    }
+    // Referral reward: also check section-count threshold (fires before course completion).
+    if (user.referrerId && sectionsThreshold > 0) {
+      const completedSections = await tx.sectionProgress.count({
+        where: { userId: user.id, completedAt: { not: null } },
+      });
+      if (completedSections >= sectionsThreshold) {
+        await creditReferralReward(tx, user.referrerId, user.id, referralReward, 'sections_threshold');
+      }
     }
     return { percent, completed: !!e.completedAt, cert_code: e.certCode };
   });
@@ -1197,3 +1282,28 @@ pub('POST', '/support', async c => {
 member('GET', '/me/support', async ({ user }) =>
   prisma.supportRequest.findMany({ where: { userId: user.id }, orderBy: { id: 'desc' }, take: 30,
     select: { id: true, subject: true, category: true, status: true, note: true, createdAt: true, updatedAt: true } }));
+
+// ── NPS (Net Promoter Score) ──
+// GET: returns whether the user has already responded and whether the prompt should show.
+// The prompt shows once, after the user earns their first certificate.
+member('GET', '/me/nps', async ({ user }) => {
+  const existing = await prisma.npsResponse.findUnique({ where: { userId: user.id } });
+  if (existing) return { responded: true, score: existing.score };
+  const firstCert = await prisma.enrollment.findFirst({
+    where: { userId: user.id, certCode: { not: null } },
+    select: { certCode: true },
+  });
+  return { responded: false, show_prompt: !!firstCert };
+});
+
+member('POST', '/me/nps', async ({ user, json }) => {
+  const raw = await json() as Record<string, unknown>;
+  const score = Math.trunc(Number(raw.score));
+  if (!Number.isFinite(score) || score < 0 || score > 10) fail(400, 'Score must be 0–10.');
+  await prisma.npsResponse.upsert({
+    where: { userId: user.id },
+    update: { score },
+    create: { userId: user.id, score },
+  });
+  return { ok: true };
+});

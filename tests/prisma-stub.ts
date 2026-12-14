@@ -30,11 +30,42 @@ export interface WithdrawalRow {
   fee: number;
   currency?: string;
   method?: string;
+  bankCode?: string | null;
+  accountNumber?: string;
   status: string;
   idempotencyKey: string;
+  createdAt?: Date;
 }
 
-type UpdateCall = { model: string; where: unknown; data: unknown };
+export interface UserRow {
+  id: number;
+  country: string;
+  status: string;
+  eligible: boolean;
+  kycTier: number;
+  kycStatus: string;
+  fullName: string;
+  emailVerified: boolean;
+}
+
+export interface LedgerRow {
+  userId: number;
+  account: string;
+  amount: number;
+  kind: string;
+  ref: string;
+  createdAt: Date;
+}
+
+export interface KycCheckRow {
+  id: number;
+  userId: number;
+  kind: string;
+  provider: string;
+  providerRef: string | null;
+  result: Record<string, unknown>;
+  createdAt: Date;
+}
 type InsertResult<T> = { created: boolean; row: T | null; duplicate?: T | null };
 
 export interface PrismaStub {
@@ -44,15 +75,17 @@ export interface PrismaStub {
     course: { rows: { id: number; title: string; enrolments: number }[] };
     notification: { rows: { userId: number; title: string; body: string; link?: string }[] };
     auditLog: { rows: { actor: number | null; action: string; detail: object }[] };
-    ledgerEntry: { rows: { userId: number; account: string; amount: number; kind: string; ref: string }[] };
+    ledgerEntry: { rows: LedgerRow[] };
     withdrawal: { rows: WithdrawalRow[] };
+    kycCheck: { rows: KycCheckRow[] };
+    user: { rows: UserRow[] };
   };
   paymentUpdates: UpdateCall[];
   audits: { actor: number | null; action: string; detail: object }[];
   notificationCount(): number;
   onPaymentUpdateMany(fn: () => { count: number }): void;
   insertWithdrawal(
-    row: Omit<WithdrawalRow, 'id' | 'status' | 'currency' | 'method'> & { status?: string; currency?: string; method?: string },
+    row: Omit<WithdrawalRow, 'id' | 'status' | 'currency' | 'method' | 'createdAt'> & { status?: string; currency?: string; method?: string; createdAt?: Date },
     opts?: { throwOnDuplicate?: boolean },
   ): Promise<InsertResult<WithdrawalRow>>;
 }
@@ -61,7 +94,9 @@ interface Seed {
   payments?: PaymentRow[];
   enrollments?: { userId: number; courseId: number; paidAt: Date | null }[];
   courses?: { id: number; title: string; enrolments: number }[];
-  users?: { id: number; country: string; status: string }[];
+  users?: Partial<UserRow> & { id: number; country: string; status: string; eligible: boolean }[];
+  withdrawals?: WithdrawalRow[];
+  ledgerEntries?: LedgerRow[];
 }
 
 // --- stable singleton state, reset in place by makePrismaStub() ---
@@ -74,6 +109,9 @@ const tables: PrismaStub['tables'] = {
   auditLog: { rows: [] },
   ledgerEntry: { rows: [] },
   withdrawal: { rows: [] },
+  kycCheck: { rows: [] },
+  user: { rows: [] },
+  setting: { rows: [] as { key: string; value: unknown }[] },
 };
 const paymentUpdates: UpdateCall[] = [];
 let updateManyOverride: (() => { count: number }) | null = null;
@@ -181,8 +219,18 @@ const tx = {
     }) => {
       const dup = tables.ledgerEntry.rows.some(e => e.ref === data.ref && e.account === data.account);
       if (dup) throw duplicateError();
-      tables.ledgerEntry.rows.push(data);
-      return data;
+      const row: LedgerRow = { createdAt: new Date(), ...data };
+      tables.ledgerEntry.rows.push(row);
+      return row;
+    },
+    findFirst: async ({ where }: { where: { userId: number; account?: string; kind?: string; amount?: { gt: number }; createdAt?: { gt: Date } } }) => {
+      return tables.ledgerEntry.rows.find(r =>
+        r.userId === where.userId &&
+        (where.account === undefined || r.account === where.account) &&
+        (where.kind === undefined || r.kind === where.kind) &&
+        (where.amount?.gt === undefined || r.amount > where.amount.gt) &&
+        (where.createdAt?.gt === undefined || r.createdAt > where.createdAt.gt)
+      ) ?? null;
     },
     groupBy: async ({ where }: { where: { userId: number } }) => {
       const byAccount = new Map<string, number>();
@@ -203,9 +251,17 @@ const tx = {
       const key = `${data.userId}:${data.idempotencyKey}`;
       if (tables.withdrawal.rows.some(w => `${w.userId}:${w.idempotencyKey}` === key)) throw duplicateError();
       const id = nextId++;
-      const row: WithdrawalRow = { ...data, status: data.status ?? 'processing', id };
+      const row: WithdrawalRow = { createdAt: new Date(), ...data, status: data.status ?? 'processing', id };
       tables.withdrawal.rows.push(row);
       return row;
+    },
+    findFirst: async ({ where }: { where: { accountNumber?: string; bankCode?: string | null; status?: { in: string[] }; userId?: { not: number } } }) => {
+      return tables.withdrawal.rows.find(w =>
+        (where.accountNumber === undefined || w.accountNumber === where.accountNumber) &&
+        (where.bankCode === undefined || w.bankCode === where.bankCode) &&
+        (where.status?.in === undefined || where.status.in.includes(w.status)) &&
+        (where.userId?.not === undefined || w.userId !== where.userId.not)
+      ) ?? null;
     },
     findUnique: async ({
       where,
@@ -222,8 +278,40 @@ const tx = {
         );
       return tables.withdrawal.rows.find(w => w.id === where.id) ?? null;
     },
+    aggregate: async ({ where }: { where: { userId: number; status?: { in: string[] }; createdAt?: { gte: Date } } }) => {
+      const rows = tables.withdrawal.rows.filter(w =>
+        w.userId === where.userId &&
+        (where.status?.in === undefined || where.status.in.includes(w.status)) &&
+        (where.createdAt?.gte === undefined || (w.createdAt ?? new Date(0)) >= where.createdAt.gte)
+      );
+      return { _sum: { amount: rows.reduce((s, w) => s + w.amount, 0) } };
+    },
   },
   $queryRaw: async () => [],
+  setting: {
+    findUnique: async ({ where }: { where: { key: string } }) =>
+      (tables as any).setting.rows.find((r: any) => r.key === where.key) ?? null,
+  },
+  kycCheck: {
+    create: async ({ data }: { data: Omit<KycCheckRow, 'id'> }) => {
+      const row: KycCheckRow = { id: nextId++, createdAt: new Date(), ...data };
+      tables.kycCheck.rows.push(row);
+      return row;
+    },
+  },
+  user: {
+    findFirst: async ({ where }: { where: { id?: number; eligible?: boolean } }) =>
+      tables.user.rows.find(
+        u =>
+          (where.id === undefined || u.id === where.id) &&
+          (where.eligible === undefined || u.eligible === where.eligible),
+      ) ?? null,
+    update: async ({ where, data }: { where: { id: number }; data: Partial<UserRow> }) => {
+      const row = tables.user.rows.find(u => u.id === where.id);
+      if (row) Object.assign(row, data);
+      return row ?? null;
+    },
+  },
 };
 
 const client = {
@@ -244,12 +332,20 @@ export function makePrismaStub(seed: Seed = {}): PrismaStub {
   tables.auditLog.rows.length = 0;
   tables.ledgerEntry.rows.length = 0;
   tables.withdrawal.rows.length = 0;
+  tables.user.rows.length = 0;
+  tables.kycCheck.rows.length = 0;
+  (tables as any).setting.rows.length = 0;
   paymentUpdates.length = 0;
   updateManyOverride = null;
 
   tables.payment.rows.push(...(seed.payments ?? []));
   tables.enrollment.rows.push(...(seed.enrollments ?? []));
   tables.course.rows.push(...(seed.courses ?? []));
+  tables.user.rows.push(...(seed.users ?? []).map(u => ({
+    kycTier: 0, kycStatus: 'none', fullName: 'Test User', emailVerified: true, ...u,
+  })));
+  tables.withdrawal.rows.push(...(seed.withdrawals ?? []));
+  tables.ledgerEntry.rows.push(...(seed.ledgerEntries ?? []).map(r => ({ createdAt: new Date(), ...r })));
 
   return {
     tables,

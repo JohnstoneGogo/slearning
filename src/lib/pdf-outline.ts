@@ -65,12 +65,41 @@ export function readPdfOutline(value: unknown): PdfOutlineData | null {
   };
 }
 
+/**
+ * Index of the first non-ToC section that has a valid page range.
+ * Returns -1 if none exists.
+ */
+export function firstContentSectionIndex(flat: PdfSection[]): number {
+  return flat.findIndex(
+    s => !isTableOfContentsSection(s.title) &&
+      Number.isSafeInteger(s.start_page) && (s.start_page ?? 0) >= 1 &&
+      Number.isSafeInteger(s.end_page) && (s.end_page ?? 0) >= (s.start_page ?? 0),
+  );
+}
+
+/**
+ * Set of section indices that are publicly readable for a preview lesson:
+ * the ToC section (if present) and the first real content section.
+ */
+export function publicPreviewSectionIndices(flat: PdfSection[]): Set<number> {
+  const indices = new Set<number>();
+  const tocIndex = flat.findIndex(s => isTableOfContentsSection(s.title));
+  if (tocIndex >= 0) indices.add(tocIndex);
+  const contentIndex = firstContentSectionIndex(flat);
+  if (contentIndex >= 0) indices.add(contentIndex);
+  return indices;
+}
+
+/** Public outline for a preview lesson: ToC section + first content section. */
 export function publicPdfOutline(value: unknown, preview: boolean): PdfOutlineData | null {
   if (!preview) return null;
   const outline = readPdfOutline(value);
   if (!outline) return null;
-  const contents = outline.flat.find(section => isTableOfContentsSection(section.title));
-  return contents ? { total_minutes: contents.minutes, flat: [contents] } : null;
+  const previewIndices = publicPreviewSectionIndices(outline.flat);
+  const sections = outline.flat.filter((_, i) => previewIndices.has(i));
+  if (!sections.length) return null;
+  const total_minutes = sections.reduce((sum, s) => sum + s.minutes, 0);
+  return { total_minutes, flat: sections };
 }
 
 export function isSectionPageAllowed(page: number, startPage: number, endPage: number) {

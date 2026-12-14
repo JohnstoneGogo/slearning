@@ -4,6 +4,7 @@ import { prisma } from './db';
 import { CUR, APP_URL, PROD, audit, balances, cached, cfg, clearCache, fail, limit, lockUser, move, notify, safeEqual } from './core';
 import { provider, ProviderError, type PayStatus } from './providers';
 import { member, pub, Res } from './router';
+import { checkAccountUniqueness, checkDailyCap, checkPayoutAccountName, checkPerTxCap, checkRewardHold, promoteKycTier, requiredKycTier } from './kyc';
 
 // ---------- activation payments ----------
 export async function confirmPayment(reference: string, amount: number, currency: string, status: PayStatus) {
@@ -100,7 +101,7 @@ export async function dispatchPayout(id: number) {
     if (t.status === 'success') await finishWithdrawal(id, true); else if (t.status === 'failed') await finishWithdrawal(id, false, 'Rejected by payment provider');
   } catch (e) {
     if (e instanceof ProviderError && e.http >= 400 && e.http < 500 && e.http !== 429) { await audit(null, 'payout_rejected', { id, msg: e.message }); await finishWithdrawal(id, false, e.message); }
-    else console.error('payout will be retried', id, (e as Error).message);
+    else { const msg = (e instanceof Error ? e.message : String(e)).replace(/[\r\n\t]/g, ' ').trim().slice(0, 300); console.error('payout will be retried', id, msg); }
   }
 }
 let busy = false;
@@ -140,6 +141,11 @@ member('POST', '/withdrawals', async c => {
   await limit('wd:' + u.id, 10, 3600e3);
   if (u.status !== 'activated' || !u.eligible) fail(403, 'Activate your account to withdraw.');
   if (!u.emailVerified) fail(403, 'Verify your email address before withdrawing.');
+
+  // KYC tier gate
+  const requiredTier = await requiredKycTier();
+  if (u.kycTier < requiredTier) fail(403, 'Identity verification is required before withdrawing.');
+
   if (!b.idempotency_key) fail(400, 'Missing request key.');
   const idempotencyKey = String(b.idempotency_key);
   const dup = await prisma.withdrawal.findUnique({ where: { userId_idempotencyKey: { userId: u.id, idempotencyKey } } });
@@ -158,16 +164,41 @@ member('POST', '/withdrawals', async c => {
   const bankCode = b.bank_code ? String(b.bank_code) : null;
   if (!/^[\w\s+-]{6,30}$/.test(accountNumber) || accountName.length < 3) fail(400, 'Check the account name and number.');
   if (!MOMO[method] && !bankCode) fail(400, 'Choose your bank.');
+
+  // Reward hold check (before balance lock)
+  await checkRewardHold(u.id, u.country);
+
+  // Account uniqueness check
+  await checkAccountUniqueness(u.id, accountNumber, MOMO[method] ? null : bankCode);
+
+  // Name match KYC — runs outside the transaction to avoid holding the lock during a network call
+  const kycBankCode = MOMO[method] ? MOMO[method] : (bankCode ?? '');
+  const { matched } = await prisma.$transaction(async tx => {
+    return checkPayoutAccountName(tx, u.id, u.fullName, accountNumber, kycBankCode);
+  });
+  if (!matched) {
+    fail(422, 'The account name does not match your registered name. Check your payout details.');
+  }
+
   const fee = Math.round(amount * (await cfg<number>('withdrawal_fee_percent')) / 100);
-  const review = amount >= (await cfg<Record<string, number>>('withdrawal_review_above'))[u.country];
+
+  // Cap checks — either cap sends to review queue
+  const overPerTx = await checkPerTxCap(u.country, amount);
+  const overDaily = await checkDailyCap(u.id, u.country, amount);
+  const overReviewThreshold = amount >= (await cfg<Record<string, number>>('withdrawal_review_above'))[u.country];
+  const review = overPerTx || overDaily || overReviewThreshold;
+
   let w;
   try {
     w = await prisma.$transaction(async tx => {
       await lockUser(tx, u.id);
       if ((await balances(tx, u.id)).available < amount) fail(400, 'Your available balance is too low for this withdrawal.');
+      // Promote KYC tier inside the transaction so it is atomic with the withdrawal
+      if (u.kycTier < 2) await promoteKycTier(tx, u.id, 2, null);
       const created = await tx.withdrawal.create({ data: { userId: u.id, amount, fee, currency: CUR[u.country], method, bankCode: MOMO[method] ? null : bankCode, accountName, accountNumber, status: review ? 'review' : 'processing', idempotencyKey } });
       await move(tx, u.id, 'available', 'held', amount, 'withdrawal_hold', `WD-${created.id}-hold`);
-      await notify(tx, u.id, review ? 'Withdrawal under review' : 'Withdrawal submitted', review ? 'Large withdrawals are checked by our team before payout.' : 'We are processing your withdrawal.', '/withdraw');
+      const reason = overPerTx ? 'Exceeds per-transaction limit.' : overDaily ? 'Exceeds daily limit.' : overReviewThreshold ? 'Large withdrawals are checked by our team before payout.' : '';
+      await notify(tx, u.id, review ? 'Withdrawal under review' : 'Withdrawal submitted', review ? reason || 'Your withdrawal is under review.' : 'We are processing your withdrawal.', '/withdraw');
       return created;
     });
   } catch (e) {

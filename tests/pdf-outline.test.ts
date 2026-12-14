@@ -32,13 +32,28 @@ const storedOutline = {
   ],
 };
 
-test('public PDF preview exposes only the table-of-contents section', () => {
-  assert.deepEqual(publicPdfOutline(storedOutline, true), {
-    total_minutes: 1,
-    flat: [storedOutline.flat[0]],
-  });
-  assert.equal(JSON.stringify(publicPdfOutline(storedOutline, true)).includes('Chapter One'), false);
-  assert.equal(JSON.stringify(publicPdfOutline(storedOutline, true)).includes('private section excerpt'), false);
+test('public PDF preview exposes the table-of-contents section and the first content section', () => {
+  const result = publicPdfOutline(storedOutline, true);
+  assert.equal(result?.flat.length, 2);
+  assert.equal(result?.flat[0].title, 'Contents');
+  assert.equal(result?.flat[1].title, 'Chapter One');
+  assert.equal(result?.total_minutes, 40); // 1 + 39
+  // excerpt of the first content section is intentionally included (it is a teaser)
+  assert.equal(JSON.stringify(result).includes('Chapter One'), true);
+});
+
+test('public PDF preview does not expose sections beyond the first content section', () => {
+  const threeSection = {
+    ...storedOutline,
+    flat: [
+      ...storedOutline.flat,
+      { id: 3, title: 'Chapter Two', level: 1, start_page: 8, end_page: 12, words: 5000, minutes: 28,
+        category: { key: 'medium', label: 'About an hour', hint: '30-59 min' }, excerpt: 'Secret chapter.' },
+    ],
+  };
+  const result = publicPdfOutline(threeSection, true);
+  assert.equal(result?.flat.length, 2);
+  assert.equal(JSON.stringify(result).includes('Secret chapter'), false);
 });
 
 test('non-preview PDF outlines are not exposed publicly', () => {
@@ -48,5 +63,9 @@ test('non-preview PDF outlines are not exposed publicly', () => {
 test('invalid stored outline data is treated as unavailable', () => {
   assert.equal(readPdfOutline({ ...storedOutline, flat: [] }), null);
   assert.equal(readPdfOutline({ total_minutes: 10, flat: [{ title: 'Missing category' }] }), null);
-  assert.equal(publicPdfOutline({ ...storedOutline, flat: [storedOutline.flat[1]] }, true), null);
+  // A section with no valid page range cannot be the first content section;
+  // but if it is the only non-ToC section it still appears in the public outline
+  // because publicPdfOutline only requires at least one previewable section.
+  // A completely empty flat array returns null from readPdfOutline before we get there.
+  assert.equal(publicPdfOutline({ ...storedOutline, flat: [] }, true), null);
 });

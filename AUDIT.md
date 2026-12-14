@@ -251,11 +251,12 @@ Status column updated after Phase 2 fixes.
 
 ---
 
-### H-11 · `npm audit` reports 6 advisories (5 high, 1 moderate) in `prisma`, `deepmerge-ts`, `effect`, `postcss`/`next`
-**What:** The current lockfile includes vulnerable `deepmerge-ts` (<8.0.0), `effect` (<3.20.0), and `postcss` (<=8.5.22) versions. `prisma` inherits the first two advisories; `next` inherits the PostCSS advisories. The Prisma issues are in tooling dependencies; PostCSS exposure depends on whether affected processing paths are reachable in the build/deployment environment.  
-**Exploit:** A build job that processes attacker-controlled CSS/source maps with the vulnerable PostCSS version may expose local `.map` files; a crafted stylesheet may trigger the reported CSS-stringification XSS in a vulnerable output context. No confirmed attacker-controlled CSS path was established in this review.  
-**Fix:** npm reports that the Prisma remediation is a downgrade to 6.12.0, while the Next.js remediation is a major upgrade to 16.4.0. Do not apply either automatically: select compatible patched versions, review migration/release notes, and run the full build and integration suite.  
-**Status:** Needs decision (dependency remediation and compatibility review)
+### H-11 · Vulnerable dependency versions reported by npm audit
+**What:** The original lockfile audit identified vulnerable Prisma CLI transitive dependencies (`deepmerge-ts`, `effect`), Next.js/PostCSS advisories, and advisories in Nodemailer and Zod. A fresh audit before remediation reported 8 findings: 1 critical, 6 high, and 1 moderate.
+**Exploit:** The advisories cover dependency-specific denial-of-service, unsafe merge, and Next.js image optimization, App Router, and response-handling paths. No application-specific exploit was reproduced in this audit.
+**Fix:** Pin Prisma CLI, Client, and PostgreSQL adapter together to 6.12.0; upgrade Next.js to 15.5.29 and override its older PostCSS pin to 8.5.35; upgrade Nodemailer to 10.6.7 and Zod to 4.6.7. Prisma 6.12 requires enabling its `driverAdapters` preview feature and uses the legacy package.json seed/configuration mechanism, so the newer `prisma.config.ts` was removed and the seed command moved to `package.json`.
+**Verification:** `npm audit` reports 0 vulnerabilities with the updated lockfile. No database migration is required for these package/configuration changes.
+**Status:** Fixed. Build/typecheck/test verification remains blocked by unrelated working-tree type/test errors; see Remediation verification below.
 
 ---
 
@@ -302,10 +303,11 @@ Status column updated after Phase 2 fixes.
 
 | Package | Severity | Exploitable in runtime? | Action |
 |---|---|---|---|
-| `postcss` ≤8.5.22 | High and moderate advisories | Build/deployment exposure depends on use | Update to a compatible patched Next.js dependency |
-| `deepmerge-ts` <8.0.0 | High | Prisma tooling dependency | Choose a compatible Prisma release |
-| `effect` <3.20.0 | High | Prisma tooling dependency | Choose a compatible Prisma release |
-| `next` affected versions through 16.3.0-preview.10 | Moderate | Production dependency; affected path not confirmed | Review a Next.js major upgrade |
+| `prisma`, `@prisma/client`, `@prisma/adapter-pg` | High (transitive Prisma config dependencies) | Prisma CLI/build tooling | Pinned together to 6.12.0 |
+| `next` ≤15.5.28 and its PostCSS dependency | Critical/high in the current report | Production and build paths | Next.js 15.5.29; PostCSS override 8.5.35 |
+| `nodemailer` ≤10.1.3 | Moderate | Mail dependency | Upgraded to 10.6.7 |
+| `zod` <4.6.6 | High | Validation dependency | Upgraded to 4.6.7 |
+| Current lockfile | None | — | `npm audit`: 0 vulnerabilities |
 
 ---
 
@@ -327,7 +329,7 @@ Status column updated after Phase 2 fixes.
 | H-08 | High | Fixed |
 | H-09 | High | Fixed |
 | H-10 | High | Fixed |
-| H-11 | High | Needs decision |
+| H-11 | High | Fixed |
 | M-01 | Medium | Fixed |
 | M-02 | Medium | Fixed |
 | M-03 | Medium | Fixed |
@@ -371,7 +373,7 @@ Status column updated after Phase 2 fixes.
 
 ## Remediation verification
 
-- `npm run typecheck`: passed.
-- `npm test`: passed (2 regression tests for seed credential validation and lesson publication access).
-- `npm audit`: reports 6 advisories (5 high, 1 moderate); remediation requires a Prisma downgrade and a Next.js major-version upgrade according to the available npm fix, so these are not applied automatically. See H-11.
-- `npm run build`: passed. Run with `NODE_OPTIONS=--max-old-space-size=4096` to avoid the default-heap out-of-memory failure seen earlier; all routes compiled and static pages generated successfully.
+- `npm audit`: passed with 0 vulnerabilities after H-11 remediation.
+- `npm run typecheck`: currently fails on unrelated working-tree errors in `src/server/routes/admin.ts` (two boolean narrowing assignments) and `tests/prisma-stub.ts` (missing `UpdateCall`, missing `setting` table type, and duplicate `createdAt` properties).
+- `npm test`: 78 passed, 7 failed. Six referral tests encounter a missing `user.findUnique` method in the current `tests/prisma-stub.ts`; the seed-admin regression test expects a different error-message string than the current `getSeedAdminCredentials()` implementation.
+- `npm run build`: Prisma Client generation and Next.js compilation passed; Next.js type validation stopped on the same `admin.ts` boolean narrowing error.

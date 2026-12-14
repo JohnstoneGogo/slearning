@@ -52,7 +52,7 @@ WHERE kind = 'pdf' AND "outlineStatus" = 'pending'
 ORDER BY "outlineRequestedAt";
 ```
 
-Section reading uses a separate, private PyMuPDF page-renderer service so the browser receives only one page image at a time, never the source PDF. The table-of-contents section of a preview PDF is public; every other course page and all other course content require an activated account. Run the renderer beside the app or on a private worker host, and configure the same random `PDF_RENDERER_TOKEN` in both processes plus `PDF_RENDERER_URL` in the app:
+Section reading uses a separate, private PyMuPDF page-renderer service so the browser receives rendered page images, never the source PDF. The reader preloads the next page, except the section's final page, through the same rate-limited endpoint; the final page is fetched on navigation so preloading does not mark the section as read. Its **Data saver** option is stored in the browser and requests half-scale images. The table-of-contents section of a preview PDF is public; every other course page and all other course content require an activated account. Run the renderer beside the app or on a private worker host, and configure the same random `PDF_RENDERER_TOKEN` in both processes plus `PDF_RENDERER_URL` in the app:
 ```bash
 set PDF_RENDERER_TOKEN=<random-secret-at-least-32-characters>
 set SUPABASE_URL=<your-supabase-project-url>
@@ -88,7 +88,7 @@ Not testable from my environment: live Paystack calls. Test in Paystack test mod
 **Worker:** a long-running server (`next start`/Docker) reconciles payouts automatically. On serverless hosts call `GET /api/v1/cron/reconcile` every minute with `Authorization: Bearer $CRON_SECRET`.
 
 ## Speed
-Server-rendered public pages with small client bundles (~108 kB shared JS), gzip, API responses with `Cache-Control` + 60s server cache cleared on CMS edits, immutable long-cache uploads, responsive lazy images, skeleton loaders, DB indexes, service worker for repeat visits. Put a CDN (Cloudflare) in front for best results.
+Server-rendered public pages with small client bundles (~108 kB shared JS), gzip, API responses with `Cache-Control` + 60s server cache cleared on CMS edits, immutable long-cache uploads, responsive lazy images, skeleton loaders, DB indexes, service worker for repeat visits. The **Download app** navigation link opens a page with an eight-screen mobile interface preview and browser-based PWA install guidance. When offline, navigations show a fallback page; account pages, course content, and API data still require a network connection and are not cached. Serve the app over HTTPS in production (localhost is supported for development). Put a CDN (Cloudflare) in front for best results.
 
 ## Money safety
 Immutable ledger (`pending/available/held/withdrawn`), balances derived from it, a PostgreSQL row lock + transaction around withdrawals and activation, idempotency keys, atomic one-time token use, HMAC-SHA512 webhook verification, rate limits, audit log, suspended accounts blocked.

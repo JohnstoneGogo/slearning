@@ -247,7 +247,7 @@ test("a completed payout moves held funds to withdrawn and never returns them", 
 // ---------- duplicate idempotency keys ----------
 
 test("withdrawal idempotency keys must be unique per user", async () => {
-  const s = stub({ users: [{ id: 7, country: "GH", status: "activated" }] });
+  const s = stub({ users: [{ id: 7, country: "GH", status: "activated", eligible: true }] });
   const key = "wd-key-1";
 
   const first = await s.insertWithdrawal({

@@ -75,10 +75,10 @@ def load_pdf(url, key):
     return data
 
 
-def render_page(url, page_number):
+def render_page(url, page_number, scale):
     global PAGE_CACHE_BYTES
     key = source_key(url)
-    cache_key = (key, page_number)
+    cache_key = (key, page_number, scale)
     with LOCK:
         image = PAGE_CACHE.get(cache_key)
         if image is not None:
@@ -92,7 +92,7 @@ def render_page(url, page_number):
         if page_number < 1 or page_number > len(document):
             raise IndexError("Requested page does not exist.")
         pixmap = document[page_number - 1].get_pixmap(
-            matrix=pymupdf.Matrix(RENDER_ZOOM, RENDER_ZOOM),
+            matrix=pymupdf.Matrix(RENDER_ZOOM * scale, RENDER_ZOOM * scale),
             alpha=False,
         )
         image = pixmap.tobytes("jpg", jpg_quality=75)
@@ -126,9 +126,17 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
             pdf_url = payload.get("pdf_url")
             page_number = payload.get("page")
-            if not isinstance(pdf_url, str) or not isinstance(page_number, int) or isinstance(page_number, bool):
-                raise ValueError("A signed PDF URL and page number are required.")
-            image = render_page(pdf_url, page_number)
+            scale = payload.get("scale", 1.0)
+            if (
+                not isinstance(pdf_url, str)
+                or not isinstance(page_number, int)
+                or isinstance(page_number, bool)
+                or isinstance(scale, bool)
+                or not isinstance(scale, (int, float))
+                or scale not in (0.5, 1.0)
+            ):
+                raise ValueError("A signed PDF URL, page number, and valid scale are required.")
+            image = render_page(pdf_url, page_number, scale)
         except IndexError as error:
             self.send_error(404, str(error))
             return

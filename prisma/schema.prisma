@@ -8,6 +8,7 @@ datasource db {
 generator client {
   provider = "prisma-client-js"
   engineType = "library"
+  previewFeatures = ["driverAdapters"]
 }
 
 model User {
@@ -34,6 +35,8 @@ model User {
   tokenVersion  Int      @default(0)
   otpCode       String?
   otpExpiresAt  DateTime?
+  kycTier       Int      @default(0)
+  kycStatus     String   @default("none") // none | pending | verified | rejected
 
   tokens        Token[]
   enrollments   Enrollment[]
@@ -52,6 +55,9 @@ model User {
   highlights      Highlight[]
   annotations     Annotation[]
   studyNotes      StudyNote[]
+  events          Event[]
+  npsResponse     NpsResponse?
+  kycChecks       KycCheck[]
 }
 
 model AuthSession {
@@ -462,4 +468,44 @@ model AuditLog {
   action    String
   detail    Json     @default("{}")
   createdAt DateTime @default(now())
+}
+
+// Privacy-conscious analytics. No content text, no PII beyond userId (internal int).
+// country and meta carry only structural data (courseId, lessonId, sectionId, score).
+model Event {
+  id        Int      @id @default(autoincrement())
+  userId    Int?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  kind      String   // signup_started | activation_paid | section_started | section_completed
+                     // | quiz_passed | quiz_failed | day7_return | referral_credited | first_certificate
+  country   String?
+  meta      Json     @default("{}")
+  createdAt DateTime @default(now())
+
+  @@index([kind, createdAt])
+  @@index([userId, kind])
+}
+
+// One NPS response per user, stored after first certificate.
+model NpsResponse {
+  userId    Int      @id
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  score     Int      // 0–10
+  createdAt DateTime @default(now())
+}
+
+// KYC audit trail. Stores NO raw ID numbers, account numbers, or images.
+// result carries only derived signals: { matched: bool, ratio: number }.
+model KycCheck {
+  id          Int      @id @default(autoincrement())
+  userId      Int
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind        String   // name_match | account_uniqueness
+  provider    String
+  providerRef String?
+  result      Json     @default("{}")
+  createdAt   DateTime @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
 }

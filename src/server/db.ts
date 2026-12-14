@@ -15,4 +15,4 @@ export const prisma: PrismaClient =
 // Reuse the same client + pool across warm serverless invocations in all environments.
 g.prisma = prisma;
 
-export type Tx = Omit<PrismaClient, '$connect' | '$disconnect' | '$on' | '$transaction' | '$extends'>;
+export type Tx = Omit<PrismaClient, '$connect' | '$disconnect' | '$on' | '$transaction' | '$extends' | '$use'>;

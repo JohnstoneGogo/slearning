@@ -107,7 +107,8 @@ export async function analyzePdfLesson(lessonId: number) {
       where: { id: lesson.id, kind: 'pdf', url: lesson.url },
       data: { pdfOutline: Prisma.DbNull, outlineStatus: 'failed' },
     });
-    console.error(`PDF outline analysis failed for lesson ${lesson.id}:`, error);
+    const errMsg = (error instanceof Error ? error.message : String(error)).replace(/[\r\n\t]/g, ' ').trim().slice(0, 300);
+    console.error(`PDF outline analysis failed for lesson ${lesson.id}:`, errMsg);
     return false;
   }
 }

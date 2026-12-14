@@ -16,10 +16,15 @@ async function main() {
   // PRICES are placeholders in minor units (5000 = GHS 50.00 / NGN 50.00). Edit them in the CMS > Settings.
   await S('activation_fee', { GH: 5000, NG: 500000 });
   await S('referral_reward', { GH: 1000, NG: 100000 });
+  await S('referral_sections_threshold', 3);
   await S('course_reward', { GH: 500, NG: 50000 });
   await S('min_withdrawal', { GH: 500, NG: 50000 });
   await S('withdrawal_review_above', { GH: 100000, NG: 10000000 });
   await S('withdrawal_fee_percent', 1.5);
+  await S('withdrawal_per_tx_cap', { GH: 500000, NG: 50000000 });
+  await S('withdrawal_daily_cap', { GH: 1000000, NG: 100000000 });
+  await S('reward_hold_hours', { GH: 48, NG: 48 });
+  await S('kyc_required_tier', 2);
   await S('payout_methods', { GH: ['MTN Mobile Money', 'Telecel Cash', 'AirtelTigo Money', 'Bank transfer'], NG: ['Bank transfer'] });
   await S('task_deadline_hours', 72);
   await S('reviews', []);

@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../db';
-import { audit, balances, camelKey, clearCache, fail, move } from '../core';
+import { audit, balances, camelKey, cfg, clearCache, fail, lockUser, move } from '../core';
 import { admin } from '../router';
 import { confirmPayment, dispatchPayout, finishWithdrawal } from '../payments';
 import { provider } from '../providers';
@@ -13,6 +13,42 @@ import { supabaseAdmin } from '../supabase-admin';
 import { readPdfOutline } from '../../lib/pdf-outline';
 
 const touch = () => { clearCache(); try { revalidatePath('/', 'layout'); } catch { /* outside a request */ } };
+
+// ── helpers ──
+const idOf = (value: string | null | undefined): number => {
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < 1) fail(400, 'Invalid ID.');
+  return n;
+};
+const cleanNote = (value: unknown, max = 500) =>
+  String(value ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, max);
+const kycReady = (u: { kycTier: number; kycStatus: string }) => u.kycTier >= 2 && u.kycStatus === 'verified';
+
+/** Ends every active session for a user (used on suspension and role changes). */
+async function revokeSessions(userId: number) {
+  await prisma.$transaction([
+    prisma.authSession.deleteMany({ where: { userId } }),
+    prisma.user.update({ where: { id: userId }, data: { tokenVersion: { increment: 1 } } }),
+  ]);
+}
+
+/** Days a reward must age before it can be settled. CMS setting `rewards_hold_days`; 0 if unset. */
+async function holdDays(): Promise<number> {
+  try {
+    const n = Number(await cfg<number>('rewards_hold_days'));
+    return Number.isFinite(n) && n > 0 ? Math.min(Math.round(n), 90) : 0;
+  } catch { return 0; }
+}
+
+/** True when a lesson already has learner progress or section quiz content tied to its section ids. */
+async function lessonHasLearnerData(lessonId: number) {
+  const [progress, sectionProgress, questions] = await Promise.all([
+    prisma.lessonProgress.count({ where: { lessonId } }),
+    prisma.sectionProgress.count({ where: { lessonId } }),
+    prisma.quizQuestion.count({ where: { sectionLessonId: lessonId } }),
+  ]);
+  return { progress, sectionProgress, questions, any: progress + sectionProgress + questions > 0 };
+}
 
 type F = 's' | 's?' | 'i' | 'b' | 'j' | 'n' | 'm?';
 const SPEC: Record<string, { model: string; f: Record<string, F> }> = {
@@ -24,7 +60,8 @@ const SPEC: Record<string, { model: string; f: Record<string, F> }> = {
   questions: { model: 'quizQuestion', f: { quiz_id: 'i', prompt: 's', options: 'j', answer_index: 'i', explanation: 's?', sort: 'i' } }
 };
 function shape(table: string, body: Record<string, unknown>) {
-  const spec = SPEC[table] ?? fail(404, 'Unknown content type.'), out: Record<string, unknown> = {};
+  const spec = Object.hasOwn(SPEC, table) ? SPEC[table] : fail(404, 'Unknown content type.');
+  const out: Record<string, unknown> = {};
   for (const [k, t] of Object.entries(spec.f)) {
     if (!(k in body)) continue; const v = body[k];
     out[camelKey(k)] = t === 's' ? String(v ?? '') : t === 's?' ? (v == null || v === '' ? null : String(v)) : t === 'i' ? Math.round(Number(v) || 0)
@@ -32,9 +69,11 @@ function shape(table: string, body: Record<string, unknown>) {
         : t === 'm?' ? (v == null || v === '' ? null : (() => { const amount = Number(v); if (!Number.isFinite(amount) || amount < 0 || amount > 20_000_000) fail(400, `${k} must be between 0 and 20,000,000.`); return Math.round(amount * 100); })())
           : v == null || v === '' || v === 0 ? null : Number(v);
   }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return { model: (prisma as any)[spec.model], data: out };
 }
 
+// ── Stats ──
 admin('GET', '/admin/stats', async ({ query }) => {
   const requestedDays = Number(query.get('days') || 30);
   const days = [7, 30, 90].includes(requestedDays) ? requestedDays : 30;
@@ -45,7 +84,7 @@ admin('GET', '/admin/stats', async ({ query }) => {
   const currentRange = { gt: start, lte: now };
   const [users, activated, suspended, courses, publishedCourses, enrollments, completions,
     signups, previousSignups, periodEnrollments, previousEnrollments, revenue, revenuePrev, pending, needsReview, mismatches,
-    periodCompletions, topCourses, recentPayments, recentSignups, supportOpen, instructors, certificates, drafts] = await Promise.all([
+    periodCompletions, topCourses, recentPayments, recentSignups, supportOpen, instructors, certificates, drafts, kycPending] = await Promise.all([
     prisma.user.count({ where: { role: 'member' } }),
     prisma.user.count({ where: { role: 'member', status: 'activated', suspended: false } }),
     prisma.user.count({ where: { role: 'member', suspended: true } }),
@@ -70,6 +109,7 @@ admin('GET', '/admin/stats', async ({ query }) => {
     prisma.user.count({ where: { role: 'instructor' } }),
     prisma.enrollment.count({ where: { certCode: { not: null } } }),
     prisma.course.count({ where: { published: false } }),
+    prisma.user.count({ where: { kycStatus: 'pending' } }),
   ]);
 
   const signupsByDay: number[] = [];
@@ -90,8 +130,10 @@ admin('GET', '/admin/stats', async ({ query }) => {
   const completionRate = enrollments > 0 ? Math.round((completions / enrollments) * 100) : 0;
   return {
     users, activated, suspended, courses, publishedCourses, enrollments, completions, completionRate,
-    drafts, instructors, signups7d: signups, signups30d: signups, signupsPrev30d: previousSignups,
-    periodEnrollments, previousEnrollments, needsReview, mismatches, completions30d: periodCompletions,
+    drafts, instructors,
+    // `signups` is the selected range. The legacy keys below mirror it so existing CMS screens keep working.
+    signups, signups7d: days === 7 ? signups : undefined, signups30d: days === 30 ? signups : undefined, signupsPrev30d: previousSignups, previousSignups,
+    periodEnrollments, previousEnrollments, needsReview, mismatches, completions30d: periodCompletions, kycPending,
     supportOpen, certificates, rangeDays: days,
     provider: provider().name, signupsByDay, enrollmentsByDay,
     activationRate: users > 0 ? Math.round((activated / users) * 100) : 0,
@@ -102,6 +144,7 @@ admin('GET', '/admin/stats', async ({ query }) => {
   };
 });
 
+// ── Users ──
 function userWhere(query: URLSearchParams): Prisma.UserWhereInput {
   const q = query.get('q')?.trim();
   const status = query.get('status')?.trim();
@@ -124,20 +167,20 @@ admin('GET', '/admin/users', async ({ query }) => {
   page = Math.min(page, Math.max(pages, 1));
   const rows = await prisma.user.findMany({
     where, orderBy: { registeredAt: 'desc' }, take: 50, skip: (page - 1) * 50,
-    select: { id: true, memberId: true, username: true, email: true, fullName: true, country: true, status: true, eligible: true, emailVerified: true, suspended: true, role: true, registeredAt: true, avatarUrl: true },
+    select: { id: true, memberId: true, username: true, email: true, fullName: true, country: true, status: true, eligible: true, emailVerified: true, suspended: true, role: true, registeredAt: true, avatarUrl: true, kycTier: true, kycStatus: true },
   });
   const enrollCounts = await prisma.enrollment.groupBy({ by: ['userId'], where: { userId: { in: rows.map(r => r.id) } }, _count: true });
   const ec = new Map(enrollCounts.map(e => [e.userId, e._count]));
   return { items: rows.map(r => ({ ...r, enrollments: ec.get(r.id) ?? 0 })), total, page, pageSize: 50, pages };
 });
-admin('GET', '/admin/users/export', async ({ query }) => {
-  const where = userWhere(query);
+admin('GET', '/admin/users/export', async c => {
+  const where = userWhere(c.query);
+  const total = await prisma.user.count({ where });
+  if (total > 10_000) fail(400, 'Narrow the filters to export no more than 10,000 learners at a time.');
   const users = await prisma.user.findMany({
     where, orderBy: { registeredAt: 'desc' }, take: 10_000,
     select: { memberId: true, username: true, fullName: true, email: true, country: true, status: true, suspended: true, registeredAt: true },
   });
-  const total = await prisma.user.count({ where });
-  if (total > users.length) fail(400, 'Narrow the filters to export no more than 10,000 learners at a time.');
   const csvValue = (value: unknown) => {
     const text = String(value ?? '');
     const safe = /^[\s]*[=+\-@]/.test(text) ? `'${text}` : text;
@@ -147,6 +190,7 @@ admin('GET', '/admin/users/export', async ({ query }) => {
     ['Member ID', 'Username', 'Full name', 'Email', 'Country', 'Status', 'Suspended', 'Registered at'].map(csvValue).join(','),
     ...users.map(user => [user.memberId, user.username, user.fullName, user.email, user.country, user.status, user.suspended, user.registeredAt.toISOString()].map(csvValue).join(',')),
   ];
+  await audit(c.user.id, 'users_export', { count: users.length, filters: Object.fromEntries(c.query) });
   return new Response(lines.join('\r\n'), {
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
@@ -191,10 +235,9 @@ admin('GET', '/admin/courses', async ({ query }) => {
   return { items, total, page, pageSize: 25, pages };
 });
 admin('GET', '/admin/users/:id', async c => {
-  const id = Number(c.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) fail(400, 'Invalid user ID.');
+  const id = idOf(c.params.id);
   const u = await prisma.user.findUnique({ where: { id },
-    select: { id: true, memberId: true, username: true, email: true, fullName: true, country: true, phone: true, status: true, eligible: true, emailVerified: true, suspended: true, role: true, registeredAt: true, avatarUrl: true, deadlineAt: true } });
+    select: { id: true, memberId: true, username: true, email: true, fullName: true, country: true, phone: true, status: true, eligible: true, emailVerified: true, suspended: true, role: true, registeredAt: true, avatarUrl: true, deadlineAt: true, kycTier: true, kycStatus: true } });
   if (!u) fail(404, 'User not found.');
   const [enrollmentCount, enrollments, completions, payments] = await Promise.all([
     prisma.enrollment.count({ where: { userId: u!.id } }),
@@ -224,12 +267,11 @@ admin('GET', '/admin/users/:id', async c => {
   };
 });
 admin('PATCH', '/admin/users/:id', async c => {
-  const id = Number(c.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) fail(400, 'Invalid user ID.');
+  const id = idOf(c.params.id);
   const u = await prisma.user.findUnique({ where: { id } });
   if (!u || u.role === 'admin') fail(400, 'Cannot change this user.');
   const b = await c.json() as Record<string, unknown>;
-  const data: Record<string, unknown> = {};
+  const data: { suspended?: boolean; eligible?: boolean } = {};
   if (b.suspended !== undefined) {
     if (typeof b.suspended !== 'boolean') fail(400, 'suspended must be a boolean.');
     data.suspended = b.suspended;
@@ -240,39 +282,76 @@ admin('PATCH', '/admin/users/:id', async c => {
   }
   if (!Object.keys(data).length) fail(400, 'Provide a supported account setting to update.');
   await prisma.user.update({ where: { id: u!.id }, data });
+  if (data.suspended === true) await revokeSessions(u!.id);
   await audit(c.user.id, 'user_update', { id: u!.id, ...data });
   return { ok: true };
 });
+
+// ── Payments ──
 admin('GET', '/admin/payments', async () => (await prisma.payment.findMany({ orderBy: { id: 'desc' }, take: 200, include: { user: { select: { username: true } }, course: { select: { title: true } } } })).map(({ user, course, ...p }) => ({ ...p, username: user.username, courseTitle: course?.title ?? null })));
 admin('POST', '/admin/payments/:ref/verify', async c => {
   const P = provider(); if (!P.live) fail(400, 'No live provider configured.');
   const v = await P.verify(c.params.ref); return confirmPayment(c.params.ref, v.amount, v.currency, v.status);
 });
-admin('GET', '/admin/withdrawals', async () => (await prisma.withdrawal.findMany({ orderBy: { id: 'desc' }, take: 200, include: { user: { select: { username: true } } } })).map(({ user, ...w }) => ({ ...w, username: user.username })));
+
+// ── Withdrawals ──
+admin('GET', '/admin/withdrawals', async () => (await prisma.withdrawal.findMany({ orderBy: { id: 'desc' }, take: 200, include: { user: { select: { username: true, kycTier: true, kycStatus: true } } } })).map(({ user, ...w }) => ({ ...w, username: user.username, kyc_tier: user.kycTier, kyc_status: user.kycStatus })));
 admin('PATCH', '/admin/withdrawals/:id', async c => {
-  const id = +c.params.id, b = await c.json() as Record<string, unknown>, a = String(b.action || '');
-  if (a === 'approve') { if (!(await prisma.withdrawal.updateMany({ where: { id, status: 'review' }, data: { status: 'processing' } })).count) fail(409, 'Not awaiting review.'); void dispatchPayout(id); }
-  else if (a === 'complete' || a === 'fail') { if (!(await finishWithdrawal(id, a === 'complete', b.note != null ? String(b.note) : null))) fail(409, 'Withdrawal is not open.'); }
-  else fail(400, 'action must be approve, complete or fail');
+  const id = idOf(c.params.id), b = await c.json() as Record<string, unknown>, a = String(b.action || '');
+  if (a === 'approve') {
+    const w = await prisma.withdrawal.findUnique({ where: { id }, select: { status: true, user: { select: { suspended: true, kycTier: true, kycStatus: true } } } });
+    if (!w) fail(404, 'Withdrawal not found.');
+    if (w!.status !== 'review') fail(409, 'Not awaiting review.');
+    if (w!.user.suspended) fail(409, 'This account is suspended.');
+    if (!kycReady(w!.user)) fail(409, 'The learner has not completed identity verification.');
+    if (!(await prisma.withdrawal.updateMany({ where: { id, status: 'review' }, data: { status: 'processing' } })).count) fail(409, 'Not awaiting review.');
+    void dispatchPayout(id);
+  } else if (a === 'complete' || a === 'fail') {
+    if (!(await finishWithdrawal(id, a === 'complete', b.note != null ? cleanNote(b.note, 500) : null))) fail(409, 'Withdrawal is not open.');
+  } else fail(400, 'action must be approve, complete or fail');
   await audit(c.user.id, 'withdrawal_' + a, { id }); return { ok: true };
 });
-admin('POST', '/admin/rewards/settle/:userId', async c => { // pending -> available once you have validated the reward
-  const uid = +c.params.userId;
-  const settled = await prisma.$transaction(async tx => { const p = (await balances(tx, uid)).pending; if (p > 0) await move(tx, uid, 'pending', 'available', p, 'reward_settle', `SET-${uid}-${Date.now()}`); return p; });
+// pending -> available once the reward is validated, KYC is verified and the hold period has passed
+admin('POST', '/admin/rewards/settle/:userId', async c => {
+  const uid = idOf(c.params.userId);
+  const u = await prisma.user.findUnique({ where: { id: uid }, select: { suspended: true, kycTier: true, kycStatus: true } });
+  if (!u) fail(404, 'User not found.');
+  if (u!.suspended) fail(409, 'This account is suspended.');
+  if (!kycReady(u!)) fail(409, 'Identity verification must be completed before rewards can be settled.');
+  const hold = await holdDays();
+  const settled = await prisma.$transaction(async tx => {
+    await lockUser(tx, uid);
+    if (hold > 0) {
+      const newest = await tx.ledgerEntry.findFirst({ where: { userId: uid, account: 'pending', amount: { gt: 0 } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
+      if (newest && Date.now() - newest.createdAt.getTime() < hold * 864e5) fail(409, `Rewards can be settled ${hold} days after they are earned.`);
+    }
+    const p = (await balances(tx, uid)).pending;
+    if (p > 0) await move(tx, uid, 'pending', 'available', p, 'reward_settle', `SET-${uid}-${crypto.randomUUID()}`);
+    return p;
+  });
   await audit(c.user.id, 'settle', { user: uid, amount: settled }); return { settled };
 });
+
+// ── Settings ──
 admin('GET', '/admin/settings', async () => Object.fromEntries((await prisma.setting.findMany()).map(r => [r.key, r.value])));
 admin('PUT', '/admin/settings/:key', async c => {
+  const key = c.params.key;
+  if (!/^[a-zA-Z0-9_.:-]{1,80}$/.test(key)) fail(400, 'Invalid setting key.');
   const b = await c.json() as Record<string, unknown>;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const value = b.value as any;
-  await prisma.setting.upsert({ where: { key: c.params.key }, update: { value }, create: { key: c.params.key, value } });
-  await audit(c.user.id, 'setting', { key: c.params.key }); touch(); return { ok: true };
+  if (b.value === undefined) fail(400, 'Provide a value.');
+  const value = b.value as Prisma.InputJsonValue;
+  if (JSON.stringify(value).length > 50_000) fail(400, 'Setting value is too large.');
+  const before = await prisma.setting.findUnique({ where: { key } });
+  await prisma.setting.upsert({ where: { key }, update: { value }, create: { key, value } });
+  await audit(c.user.id, 'setting', { key, old: before?.value ?? null, new: value });
+  touch(); return { ok: true };
 });
+
+// ── Content (categories, courses, facts, lessons, resources, quiz questions) ──
 admin('GET', '/admin/content/:t', async ({ params, query }) => {
   const { model } = shape(params.t, {}), cid = query.get('course_id');
   return model.findMany({
-    where: cid ? { courseId: +cid } : {},
+    where: cid ? { courseId: idOf(cid) } : {},
     orderBy: params.t === 'lessons' ? [{ sort: 'asc' }, { id: 'asc' }] : { id: 'desc' },
     ...(params.t === 'lessons' ? {
       select: {
@@ -296,8 +375,7 @@ admin('POST', '/admin/content/:t', async c => {
   return { id: row.id };
 });
 admin('PUT', '/admin/content/:t/:id', async c => {
-  const id = Number(c.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) fail(400, 'Invalid content ID.');
+  const id = idOf(c.params.id);
   const { model, data } = shape(c.params.t, await c.json() as Record<string, unknown>);
   if (c.params.t === 'lessons') {
     const existing = await prisma.lesson.findUnique({ where: { id }, select: { kind: true, url: true } });
@@ -305,6 +383,9 @@ admin('PUT', '/admin/content/:t/:id', async c => {
     const nextKind = data.kind !== undefined ? data.kind : existing!.kind;
     const nextUrl = data.url !== undefined ? data.url : existing!.url;
     if (nextKind === 'pdf' && (existing!.kind !== 'pdf' || nextUrl !== existing!.url)) {
+      // New PDF = new section ids. Do not let that silently detach learner progress and quiz questions.
+      const used = await lessonHasLearnerData(id);
+      if (used.any) fail(409, 'This lesson already has learner progress or section questions. Create a new lesson for the new PDF instead of replacing the file.');
       data.pdfOutline = Prisma.DbNull;
       data.outlineStatus = 'pending';
       data.outlineRequestedAt = new Date();
@@ -316,10 +397,11 @@ admin('PUT', '/admin/content/:t/:id', async c => {
   return { ok: true };
 });
 admin('POST', '/admin/content/lessons/:id/reanalyze', async c => {
-  const id = Number(c.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) fail(400, 'Invalid lesson ID.');
+  const id = idOf(c.params.id);
   const lesson = await prisma.lesson.findUnique({ where: { id }, select: { kind: true } });
   if (!lesson || lesson.kind !== 'pdf') fail(404, 'PDF lesson not found.');
+  const used = await lessonHasLearnerData(id);
+  if (used.any) fail(409, 'Re-analysis could change section numbers that learner progress and quiz questions depend on. It is blocked once either exists.');
   await prisma.lesson.update({
     where: { id },
     data: { pdfOutline: Prisma.DbNull, outlineStatus: 'pending', outlineRequestedAt: new Date() },
@@ -329,8 +411,7 @@ admin('POST', '/admin/content/lessons/:id/reanalyze', async c => {
   return { status: 'pending' };
 });
 admin('DELETE', '/admin/content/:t/:id', async c => {
-  const id = Number(c.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) fail(400, 'Invalid content ID.');
+  const id = idOf(c.params.id);
   if (c.params.t === 'courses') {
     const course = await prisma.course.findUnique({
       where: { id },
@@ -341,35 +422,58 @@ admin('DELETE', '/admin/content/:t/:id', async c => {
       fail(409, 'This course has learner activity or associated records and cannot be deleted. Unpublish it instead.');
     }
   }
+  if (c.params.t === 'lessons') {
+    const used = await lessonHasLearnerData(id);
+    if (used.any) fail(409, 'This lesson has learner progress or section questions and cannot be deleted. Unpublish its course or hide the lesson instead.');
+  }
   const { model } = shape(c.params.t, {});
   await model.delete({ where: { id } });
   await audit(c.user.id, `content_delete_${c.params.t}`, { id });
   touch();
   return { ok: true };
 });
+
+// ── Pages ──
 admin('GET', '/admin/pages', async () => prisma.page.findMany({ orderBy: { slug: 'asc' } }));
 admin('PUT', '/admin/pages/:slug', async c => {
   if (!/^[a-z0-9-]{2,40}$/.test(c.params.slug)) fail(400, 'Slug: lowercase letters, numbers, dashes.');
   const b = await c.json() as Record<string, unknown>;
   await prisma.page.upsert({ where: { slug: c.params.slug }, update: { title: String(b.title || ''), body: String(b.body || '') }, create: { slug: c.params.slug, title: String(b.title || ''), body: String(b.body || '') } });
+  await audit(c.user.id, 'page_update', { slug: c.params.slug });
   touch(); return { ok: true };
 });
-admin('DELETE', '/admin/pages/:slug', async c => { await prisma.page.delete({ where: { slug: c.params.slug } }); touch(); return { ok: true }; });
+admin('DELETE', '/admin/pages/:slug', async c => {
+  if (!/^[a-z0-9-]{2,40}$/.test(c.params.slug)) fail(400, 'Invalid slug.');
+  if (!(await prisma.page.findUnique({ where: { slug: c.params.slug } }))) fail(404, 'Page not found.');
+  await prisma.page.delete({ where: { slug: c.params.slug } });
+  await audit(c.user.id, 'page_delete', { slug: c.params.slug });
+  touch(); return { ok: true };
+});
+
+// ── Reviews ──
 admin('GET', '/admin/reviews', async () => (await prisma.review.findMany({ orderBy: { id: 'desc' }, take: 200, include: { user: { select: { username: true } }, course: { select: { title: true } } } })).map(({ user, course, ...r }) => ({ ...r, username: user.username, course: course.title })));
 admin('PATCH', '/admin/reviews/:id', async c => {
-  const r = await prisma.review.findUnique({ where: { id: +c.params.id } });
+  const r = await prisma.review.findUnique({ where: { id: idOf(c.params.id) } });
   if (!r) fail(404, 'Not found.');
   const b = await c.json() as Record<string, unknown>;
   await prisma.review.update({ where: { id: r!.id }, data: { status: b.status === 'hidden' ? 'hidden' : 'published' } });
   await rate(r!.courseId); touch(); return { ok: true };
 });
 admin('GET', '/admin/audit', async () => prisma.auditLog.findMany({ orderBy: { id: 'desc' }, take: 200 }));
+
+// ── Uploads ──
+const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_PDF_BYTES = 50 * 1024 * 1024; // matches the README (private PDFs up to 50 MiB)
 admin('POST', '/admin/upload', async c => {
-  const type = (c.req.headers.get('content-type') || '').split(';')[0];
+  const type = (c.req.headers.get('content-type') || '').split(';')[0].trim();
+  const isPdf = type === 'application/pdf';
+  const limit = isPdf ? MAX_PDF_BYTES : MAX_IMAGE_BYTES;
+  const declared = Number(c.req.headers.get('content-length') || 0);
+  if (declared > limit) fail(400, `File is too large (max ${isPdf ? '50' : '12'} MB).`);
   const buf = Buffer.from(await c.req.arrayBuffer());
+  if (!buf.length || buf.length > limit) fail(400, `No file received (max ${isPdf ? '50' : '12'} MB).`);
   const id = crypto.randomBytes(12).toString('hex');
-  if (!buf.length || buf.length > 12e6) fail(400, 'No file received (max 12 MB).');
-  if (type === 'application/pdf') {
+  if (isPdf) {
     // H-05: verify PDF magic bytes (%PDF)
     if (buf[0] !== 0x25 || buf[1] !== 0x50 || buf[2] !== 0x44 || buf[3] !== 0x46)
       fail(400, 'File content does not appear to be a valid PDF.');
@@ -405,10 +509,12 @@ admin('GET', '/admin/support', async ({ query }) => {
   return { items: rows.map(({ user, ...r }) => ({ ...r, username: user?.username ?? null, member_id: user?.memberId ?? null })), counts: Object.fromEntries(counts.map(c => [c.status, c._count])) };
 });
 admin('PATCH', '/admin/support/:id', async c => {
+  const id = idOf(c.params.id);
+  if (!(await prisma.supportRequest.findUnique({ where: { id }, select: { id: true } }))) fail(404, 'Support request not found.');
   const b = await c.json() as Record<string, unknown>;
   const allowed = ['open', 'in_progress', 'resolved', 'closed'];
   const status = allowed.includes(String(b.status)) ? String(b.status) : 'open';
-  const r = await prisma.supportRequest.update({ where: { id: +c.params.id }, data: { status, note: b.note != null ? String(b.note) : null } });
+  const r = await prisma.supportRequest.update({ where: { id }, data: { status, note: b.note != null ? cleanNote(b.note, 2000) : null } });
   await audit(c.user.id, 'support_update', { id: r.id, status });
   return { ok: true };
 });
@@ -417,13 +523,13 @@ admin('PATCH', '/admin/support/:id', async c => {
 admin('GET', '/admin/quizzes', async ({ query }) => {
   const cid = query.get('course_id');
   const rows = await prisma.quiz.findMany({
-    where: cid ? { courseId: +cid } : {}, orderBy: { id: 'desc' },
+    where: cid ? { courseId: idOf(cid) } : {}, orderBy: { id: 'desc' },
     include: { _count: { select: { questions: true, attempts: true } }, lesson: { select: { title: true } } },
   });
   return rows.map(({ lesson, _count, ...q }) => ({ ...q, lesson_title: lesson.title, questions: _count.questions, attempts: _count.attempts }));
 });
 admin('PUT', '/admin/quizzes/lesson/:lessonId', async c => {
-  const lessonId = +c.params.lessonId;
+  const lessonId = idOf(c.params.lessonId);
   const lesson = await prisma.lesson.findUnique({ where: { id: lessonId } });
   if (!lesson) fail(404, 'Lesson not found.');
   const b = await c.json() as Record<string, unknown>;
@@ -434,11 +540,18 @@ admin('PUT', '/admin/quizzes/lesson/:lessonId', async c => {
     update: { title, passPercent: pass },
     create: { lessonId, courseId: lesson!.courseId, title, passPercent: pass },
   });
+  await audit(c.user.id, 'quiz_settings', { lessonId, pass });
   touch(); return { id: quiz.id };
 });
-admin('DELETE', '/admin/quizzes/:id', async c => { await prisma.quiz.delete({ where: { id: +c.params.id } }); touch(); return { ok: true }; });
+admin('DELETE', '/admin/quizzes/:id', async c => {
+  const id = idOf(c.params.id);
+  if (!(await prisma.quiz.findUnique({ where: { id }, select: { id: true } }))) fail(404, 'Quiz not found.');
+  await prisma.quiz.delete({ where: { id } });
+  await audit(c.user.id, 'quiz_delete', { id });
+  touch(); return { ok: true };
+});
 admin('GET', '/admin/quizzes/:id/questions', async c => {
-  const quiz = await prisma.quiz.findUnique({ where: { id: +c.params.id }, include: { questions: { orderBy: [{ sort: 'asc' }, { id: 'asc' }] } } });
+  const quiz = await prisma.quiz.findUnique({ where: { id: idOf(c.params.id) }, include: { questions: { orderBy: [{ sort: 'asc' }, { id: 'asc' }] } } });
   if (!quiz) fail(404, 'Quiz not found.');
   return quiz!.questions;
 });
@@ -498,12 +611,7 @@ admin('POST', '/admin/section-questions', async c => {
   await validateSectionQuestionTarget(lessonId, sectionId);
   const fields = sectionQuestionFields(body);
   const question = await prisma.quizQuestion.create({
-    data: {
-      ...fields,
-      sectionLessonId: lessonId,
-      sectionId,
-      status: 'draft',
-    },
+    data: { ...fields, sectionLessonId: lessonId, sectionId, status: 'draft' },
   });
   await audit(c.user.id, 'section_question_create', { lessonId, sectionId, questionId: question.id });
   touch();
@@ -511,8 +619,7 @@ admin('POST', '/admin/section-questions', async c => {
 });
 
 admin('PUT', '/admin/section-questions/:id', async c => {
-  const id = Number(c.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) fail(400, 'Invalid question ID.');
+  const id = idOf(c.params.id);
   const question = await prisma.quizQuestion.findUnique({ where: { id } });
   const sectionQuestion = question ?? fail(404, 'Section question not found.');
   if (sectionQuestion.quizId !== null || !sectionQuestion.sectionLessonId || !sectionQuestion.sectionId) {
@@ -528,18 +635,14 @@ admin('PUT', '/admin/section-questions/:id', async c => {
   });
   const status = body.status === undefined ? sectionQuestion.status : String(body.status);
   if (status !== 'draft' && status !== 'approved') fail(400, 'Status must be draft or approved.');
-  const updated = await prisma.quizQuestion.update({
-    where: { id },
-    data: { ...fields, status },
-  });
+  const updated = await prisma.quizQuestion.update({ where: { id }, data: { ...fields, status } });
   await audit(c.user.id, 'section_question_update', { questionId: id, status });
   touch();
   return { id: updated.id, status: updated.status };
 });
 
 admin('DELETE', '/admin/section-questions/:id', async c => {
-  const id = Number(c.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) fail(400, 'Invalid question ID.');
+  const id = idOf(c.params.id);
   const question = await prisma.quizQuestion.findUnique({ where: { id }, select: { quizId: true, sectionLessonId: true } });
   if (!question || question.quizId !== null || !question.sectionLessonId) fail(404, 'Section question not found.');
   await prisma.quizQuestion.delete({ where: { id } });
@@ -552,12 +655,13 @@ admin('DELETE', '/admin/section-questions/:id', async c => {
 admin('GET', '/admin/progress', async ({ query }) => {
   const cid = query.get('course_id');
   if (cid) {
+    const courseId = idOf(cid);
     const enrollments = await prisma.enrollment.findMany({
-      where: { courseId: +cid }, orderBy: { createdAt: 'desc' }, take: 300,
+      where: { courseId }, orderBy: { createdAt: 'desc' }, take: 300,
       include: { user: { select: { username: true, fullName: true, country: true } } },
     });
-    const total = await prisma.lesson.count({ where: { courseId: +cid } });
-    const done = await prisma.lessonProgress.groupBy({ by: ['userId'], where: { courseId: +cid }, _count: true });
+    const total = await prisma.lesson.count({ where: { courseId } });
+    const done = await prisma.lessonProgress.groupBy({ by: ['userId'], where: { courseId }, _count: true });
     const byUser = new Map(done.map(d => [d.userId, d._count]));
     return { total_lessons: total, items: enrollments.map(({ user, ...e }) => ({ user_id: e.userId, username: user.username, full_name: user.fullName, country: user.country, lessons_done: byUser.get(e.userId) ?? 0, completed_at: e.completedAt, cert_code: e.certCode })) };
   }
@@ -574,11 +678,11 @@ admin('GET', '/admin/progress', async ({ query }) => {
 admin('GET', '/admin/enrollments', async ({ query }) => {
   const cid = query.get('course_id');
   const uid = query.get('user_id');
-  const where: Record<string, unknown> = {};
-  if (cid) where.courseId = +cid;
-  if (uid) where.userId = +uid;
+  const where: Prisma.EnrollmentWhereInput = {};
+  if (cid) where.courseId = idOf(cid);
+  if (uid) where.userId = idOf(uid);
   const rows = await prisma.enrollment.findMany({
-    where: where as any, orderBy: { createdAt: 'desc' }, take: 300,
+    where, orderBy: { createdAt: 'desc' }, take: 300,
     include: { user: { select: { username: true, fullName: true, country: true } }, course: { select: { title: true, lessons: { select: { id: true } } } } },
   });
   const courseIds = [...new Set(rows.map(r => r.courseId))];
@@ -602,6 +706,116 @@ admin('GET', '/admin/certificates', async () => prisma.enrollment.findMany({
     course: { select: { title: true } },
   },
 }));
+
+// ── KYC (one definition of each route) ──
+admin('GET', '/admin/kyc', async ({ query }) => {
+  const status = query.get('status')?.trim();
+  const rows = await prisma.kycCheck.findMany({
+    where: status && status !== 'all' ? { user: { kycStatus: status } } : {},
+    orderBy: { createdAt: 'desc' },
+    take: 200,
+    include: { user: { select: { id: true, username: true, memberId: true, fullName: true, country: true, kycTier: true, kycStatus: true } } },
+  });
+  return rows.map(({ user, ...r }) => ({
+    ...r,
+    username: user.username,
+    member_id: user.memberId,
+    country: user.country,
+    kyc_tier: user.kycTier,
+    kyc_status: user.kycStatus,
+    user_id: user.id,
+  }));
+});
+
+admin('POST', '/admin/kyc/:userId/approve', async c => {
+  const userId = idOf(c.params.userId);
+  const u = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, role: true, suspended: true } });
+  if (!u) fail(404, 'User not found.');
+  if (u!.suspended) fail(409, 'A suspended account cannot be verified.');
+  const b = await c.json().catch(() => ({})) as Record<string, unknown>;
+  const note = cleanNote(b.note);
+  await prisma.$transaction(async tx => {
+    await tx.user.update({ where: { id: userId }, data: { kycTier: 2, kycStatus: 'verified' } });
+    // Evidence row: who approved this manually. Adjust field names to match your KycCheck model.
+    await tx.kycCheck.create({ data: { userId, kind: 'manual_review', provider: 'admin', providerRef: `admin-${c.user.id}-${Date.now()}`, result: 'approved' } });
+    await tx.auditLog.create({ data: { actor: c.user.id, action: 'kyc_approved', detail: { userId, note } } });
+  });
+  return { ok: true };
+});
+
+admin('POST', '/admin/kyc/:userId/reject', async c => {
+  const userId = idOf(c.params.userId);
+  const u = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
+  if (!u) fail(404, 'User not found.');
+  const b = await c.json().catch(() => ({})) as Record<string, unknown>;
+  const note = cleanNote(b.note);
+  await prisma.$transaction(async tx => {
+    // Rejection also removes withdrawal access, even for previously verified accounts.
+    await tx.user.update({ where: { id: userId }, data: { kycStatus: 'rejected', kycTier: 1 } });
+    await tx.auditLog.create({ data: { actor: c.user.id, action: 'kyc_rejected', detail: { userId, note } } });
+  });
+  await prisma.notification.create({ data: { userId, title: 'Identity check failed', body: 'Your payout account could not be verified. Please contact support.', link: '/withdraw' } });
+  return { ok: true };
+});
+
+admin('POST', '/admin/kyc/:userId/request-info', async c => {
+  const userId = idOf(c.params.userId);
+  const u = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
+  if (!u) fail(404, 'User not found.');
+  const b = await c.json().catch(() => ({})) as Record<string, unknown>;
+  const note = cleanNote(b.note);
+  await prisma.$transaction(async tx => {
+    await tx.user.update({ where: { id: userId }, data: { kycStatus: 'pending', kycTier: 1 } });
+    await tx.auditLog.create({ data: { actor: c.user.id, action: 'kyc_info_requested', detail: { userId, note } } });
+  });
+  await prisma.notification.create({ data: { userId, title: 'More information needed', body: note || 'Please contact support to complete your identity check.', link: '/withdraw' } });
+  return { ok: true };
+});
+
+// ── Analytics (counts computed in the database) ──
+admin('GET', '/admin/analytics', async () => {
+  const now = new Date();
+  const weeks = 8;
+  const weekly = await Promise.all(Array.from({ length: weeks }, (_, i) => {
+    const to = new Date(now.getTime() - (weeks - 1 - i) * 7 * 864e5);
+    const from = new Date(to.getTime() - 7 * 864e5);
+    return prisma.event.groupBy({ by: ['kind'], where: { createdAt: { gt: from, lte: i === weeks - 1 ? now : to } }, _count: true });
+  }));
+  const buckets: Record<string, number[]> = {};
+  weekly.forEach((rows, i) => {
+    for (const row of rows) { buckets[row.kind] ??= Array(weeks).fill(0); buckets[row.kind][i] = row._count; }
+  });
+
+  // Cohort funnel: of the learners who started signup, how many reached each later stage.
+  // Raw SQL assumes the default table/column names for the Event model; adjust if you used @@map.
+  const [f] = await prisma.$queryRaw<{ signup: number; activated: number; section: number; certificate: number }[]>(Prisma.sql`
+    SELECT COUNT(DISTINCT s."userId")::int AS signup,
+           COUNT(DISTINCT a."userId")::int AS activated,
+           COUNT(DISTINCT sec."userId")::int AS section,
+           COUNT(DISTINCT cert."userId")::int AS certificate
+    FROM "Event" s
+    LEFT JOIN "Event" a ON a."userId" = s."userId" AND a.kind = 'activation_paid'
+    LEFT JOIN "Event" sec ON sec."userId" = s."userId" AND sec.kind = 'section_started'
+    LEFT JOIN "Event" cert ON cert."userId" = s."userId" AND cert.kind = 'first_certificate'
+    WHERE s.kind = 'signup_started' AND s."userId" IS NOT NULL`);
+  const funnel = [
+    { kind: 'signup_started', users: f?.signup ?? 0 },
+    { kind: 'activation_paid', users: f?.activated ?? 0 },
+    { kind: 'section_started', users: f?.section ?? 0 },
+    { kind: 'first_certificate', users: f?.certificate ?? 0 },
+  ];
+
+  // Real NPS: % promoters (9-10) minus % detractors (0-6).
+  const dist = await prisma.npsResponse.groupBy({ by: ['score'], _count: true });
+  const count = dist.reduce((s, r) => s + r._count, 0);
+  const promoters = dist.filter(r => r.score >= 9).reduce((s, r) => s + r._count, 0);
+  const detractors = dist.filter(r => r.score <= 6).reduce((s, r) => s + r._count, 0);
+  const average = count ? Math.round((dist.reduce((s, r) => s + r.score * r._count, 0) / count) * 10) / 10 : null;
+  const nps = count ? Math.round(((promoters - detractors) / count) * 100) : null;
+  const distribution = Array.from({ length: 11 }, (_, score) => ({ score, count: dist.find(r => r.score === score)?._count ?? 0 }));
+
+  return { weeks, buckets, funnel, nps: { count, nps, avg: average, distribution } };
+});
 
 // ── Instructors (admin-role users) ──
 admin('GET', '/admin/instructors', async () => {
@@ -647,20 +861,26 @@ admin('POST', '/admin/instructors', async c => {
     });
   } catch (error) {
     const { error: deleteError } = await supabaseAdmin().auth.admin.deleteUser(authUser.user.id);
-    if (deleteError) console.error(JSON.stringify({ level: 'error', event: 'orphan_supabase_auth_user', id: authUser.user.id }));
+    if (deleteError) console.error(JSON.stringify({ level: 'error', event: 'orphan_supabase_auth_user' }));
     throw error;
   }
   await audit(c.user.id, 'instructor_create', { id: u.id, username });
   return { id: u.id };
 });
 admin('PATCH', '/admin/instructors/:id', async c => {
+  const id = idOf(c.params.id);
   const b = await c.json() as Record<string, unknown>;
-  const u = await prisma.user.findUnique({ where: { id: +c.params.id } });
+  const u = await prisma.user.findUnique({ where: { id } });
   if (!u) fail(404, 'Not found.');
+  if (u!.id === c.user.id) fail(400, 'You cannot change your own role or suspension.');
   const role = b.role === 'admin' || b.role === 'instructor' || b.role === 'member' ? String(b.role) : u!.role;
+  // M-06: promoting someone to admin is not done through the API. Do it directly in the database.
+  if (role === 'admin' && u!.role !== 'admin') fail(403, 'Administrator promotion is not allowed through the API.');
   if (u!.role === 'admin' && role !== 'admin' && (await prisma.user.count({ where: { role: 'admin' } })) <= 1)
     fail(400, 'You cannot remove the last administrator.');
-  await prisma.user.update({ where: { id: u!.id }, data: { role, suspended: b.suspended !== undefined ? !!b.suspended : u!.suspended } });
-  await audit(c.user.id, 'instructor_update', { id: u!.id, role });
+  const suspended = b.suspended !== undefined ? !!b.suspended : u!.suspended;
+  await prisma.user.update({ where: { id: u!.id }, data: { role, suspended } });
+  if (role !== u!.role || suspended !== u!.suspended) await revokeSessions(u!.id);
+  await audit(c.user.id, 'instructor_update', { id: u!.id, from: u!.role, role, suspended });
   return { ok: true };
 });

@@ -6,6 +6,7 @@ import HeaderScroll from '@/components/HeaderScroll';
 import Footer from '@/components/Footer';
 import ConditionalFooter from '@/components/ConditionalFooter';
 import PageLoader from '@/components/PageLoader';
+import MobileNav from '@/components/MobileNav';
 import { getCategories, getConfig } from '@/server/data';
 import './globals.css';
 
@@ -14,7 +15,16 @@ export const dynamic = 'force-dynamic'; // data is cached in memory for 60s and 
 export async function generateMetadata(): Promise<Metadata> {
   const s = (await getConfig()).site;
   return { title: { default: `${s.name} | ${s.tagline}`, template: `%s | ${s.name}` }, description: 'Practical eBooks and courses, certificates, and a reward programme for learners in Ghana and Nigeria.',
-    manifest: '/manifest.webmanifest', icons: { icon: '/icon.svg' }, metadataBase: new URL(process.env.APP_URL || 'http://localhost:3000') };
+    manifest: '/manifest.webmanifest',
+    icons: {
+      icon: [
+        { url: '/icon.svg', type: 'image/svg+xml' },
+        { url: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+        { url: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+      ],
+      apple: '/icon-192.png',
+    },
+    metadataBase: new URL(process.env.APP_URL || 'http://localhost:3000') };
 }
 export const viewport: Viewport = { themeColor: '#10233f', width: 'device-width', initialScale: 1, viewportFit: 'cover' };
 
@@ -34,6 +44,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           <Header name={s.name} categories={categories.map(({ id, name }) => ({ id, name }))} /><HeaderScroll /><PageLoader />
           <main id="main" tabIndex={-1}>{children}</main>
           <ConditionalFooter><Footer /></ConditionalFooter>
+          <MobileNav />
           <SpeedInsights />
         </Providers>
       </body>

@@ -21,6 +21,7 @@ export function PdfOutlineView({
   activeId,
   showPageRanges = true,
   showTotal = true,
+  firstContentSectionId,
 }: {
   outline: PdfOutlineData;
   lessonId?: number;
@@ -28,6 +29,7 @@ export function PdfOutlineView({
   activeId?: string;
   showPageRanges?: boolean;
   showTotal?: boolean;
+  firstContentSectionId?: number;
 }) {
   const { me, toast } = useAuth();
   const [selectedSection, setSelectedSection] = useState<PdfSection | null>(null);
@@ -61,8 +63,16 @@ export function PdfOutlineView({
         {outline.flat.map((section) => {
           const status = statuses[section.id];
           const locked = Boolean(me && status && !status.unlocked);
+          const isPreview = section.id === firstContentSectionId;
           const content = (
             <>
+              <span>{section.title}</span>
+              {isPreview && !me?.status && (
+                <span className="doc-section-status preview">Free preview</span>
+              )}
+              {isPreview && me && me.status !== 'activated' && (
+                <span className="doc-section-status preview">Free preview</span>
+              )}
               <span>{section.title}</span>
               {showPageRanges && section.start_page && (
                 <small>
@@ -112,6 +122,7 @@ export function PdfOutlineView({
           lessonId={lessonId}
           section={selectedSection}
           nextSection={outline.flat[outline.flat.findIndex(item => item.id === selectedSection.id) + 1]}
+          isPreviewSection={selectedSection.id === firstContentSectionId}
           onSectionPassed={bestScore => {
             const index = outline.flat.findIndex(item => item.id === selectedSection.id);
             const nextSection = outline.flat[index + 1];

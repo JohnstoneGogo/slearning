@@ -1,5 +1,5 @@
 import type { User } from '@prisma/client';
-import { APP_URL, HttpError, PROD, snake } from './core';
+import { APP_URL, HttpError, PROD, safeJsonParse, snake } from './core';
 import { userFrom } from './auth';
 
 export class Res { constructor(public data: unknown, public status = 200, public headers: Record<string, string> = {}) {} }
@@ -56,7 +56,7 @@ export async function dispatch(req: Request, segs: string[]): Promise<Response> 
         req, params, query: url.searchParams, user: null,
         ip: (req.headers.get('x-forwarded-for') || '127.0.0.1').split(',')[0].trim(),
         text: async () => (body ??= await req.text()),
-        json: async () => { try { return JSON.parse((await ctx.text()) || '{}'); } catch { throw new HttpError(400, 'Invalid JSON.'); } }
+        json: async () => { try { return safeJsonParse((await ctx.text()) || '{}'); } catch { throw new HttpError(400, 'Invalid JSON.'); } }
       };
       if (r.mode !== 'none') {
         ctx.user = await userFrom(req);
@@ -74,9 +74,12 @@ export async function dispatch(req: Request, segs: string[]): Promise<Response> 
     if (e instanceof HttpError)
       return Response.json({ error: e.message }, { status: e.status, headers: { 'Cache-Control': 'no-store' } });
     // Structured error log — no stack trace in production
-    const msg = e instanceof Error ? e.message : String(e);
-    const stack = !PROD && e instanceof Error ? e.stack : undefined;
-    console.error(JSON.stringify({ level: 'error', msg, stack, path, method: req.method, ts: new Date().toISOString() }));
+    const san = (s: string, n: number) => s.replace(/[\r\n\t]/g, ' ').trim().slice(0, n);
+    const msg = san(e instanceof Error ? e.message : String(e), 300);
+    const stack = !PROD && e instanceof Error ? san(e.stack ?? '', 2000) : undefined;
+    const safePath = san(path, 200);
+    const safeMethod = san(req.method, 10);
+    console.error(JSON.stringify({ level: 'error', msg, stack, path: safePath, method: safeMethod, ts: new Date().toISOString() }));
     return Response.json({ error: 'Something went wrong. Please try again.' }, { status: 500 });
   }
 }

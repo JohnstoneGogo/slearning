@@ -1,0 +1,75 @@
+.page{--dn:#163a63;--db:#3979b9;--dm:#647891;--dl:#dcebf8;color:#1f3045}
+.wrap{width:min(1120px,calc(100% - 40px));margin-inline:auto}
+.hero{padding:clamp(38px,5vw,62px) 0;background-color:#f8faf8;background-image:linear-gradient(rgba(22,58,99,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(22,58,99,.035) 1px,transparent 1px),linear-gradient(135deg,#edf4fb 0%,#fff 75%);background-size:42px 42px,42px 42px,auto;border-bottom:1px solid var(--dl)}
+.heroGrid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:clamp(24px,4vw,54px);align-items:center}
+.heroCopy{min-width:0}
+.breadcrumb{display:flex;align-items:center;gap:10px;margin-bottom:clamp(30px,4vw,48px);color:var(--dm);font-size:.9rem}
+.breadcrumb a{color:inherit;text-decoration:none}
+.breadcrumb a:hover{text-decoration:underline}
+.breadcrumb span[aria-hidden=true]{color:#a7b3c1;font-size:1.2rem}
+.eyebrow{margin:0 0 10px;color:var(--db);font-size:.75rem;font-weight:800;letter-spacing:.13em}
+.hero h1{max-width:11ch;margin:0;color:#092f35;font-size:clamp(2.5rem,5.3vw,4.2rem);line-height:1.06;letter-spacing:-.045em}
+.intro{max-width:58ch;margin:18px 0 24px;color:var(--dm);font-size:1.05rem;line-height:1.7}
+.heroActions{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.screenshotLink{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:11px 22px;border:1px solid #d5dedb;border-radius:99px;background:rgba(255,255,255,.82);color:#092f35;font-weight:700;text-decoration:none;transition:background .15s,border-color .15s}
+.screenshotLink:hover{border-color:var(--db);background:#fff}
+.downloadButton{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:48px;padding:12px 22px;border:1px solid var(--dn);border-radius:6px;background:var(--dn);color:#fff;font:700 .95rem Inter,system-ui,sans-serif;cursor:pointer;transition:background .15s,border-color .15s}
+.downloadButton:hover:not(:disabled){background:var(--db);border-color:var(--db)}
+.downloadButton:disabled{opacity:.7;cursor:default}
+.note{margin:12px 0 0;color:var(--dm);font-size:.84rem;line-height:1.5}
+
+.heroPreview{display:block;width:100%;max-width:510px;margin-inline:auto;text-decoration:none;transition:transform .2s}
+.heroPreview:hover{transform:translateY(-3px)}
+.heroImage{display:block;width:100%;height:auto;max-height:590px;object-fit:contain;filter:drop-shadow(0 18px 30px rgba(22,58,99,.17))}
+
+/* ── Screenshots section ── */
+.previews{padding-block:clamp(44px,7vw,76px);scroll-margin-top:24px}
+.sectionHeading{max-width:720px;margin:0 auto 36px;text-align:center}
+.sectionHeading h2,.installGuide h2{margin:0;color:var(--dn);font-size:clamp(1.55rem,3vw,2.1rem);letter-spacing:-.025em}
+.sectionHeading>p:last-child{margin:10px 0 0;color:var(--dm);line-height:1.6}
+
+/* 8-screen grid */
+.screenGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px}
+
+.screenCard{display:flex;flex-direction:column;align-items:center;gap:10px}
+
+/* Each card shows a 303×647 crop of the 1214×1295 combined image */
+.screenImg{
+  width:100%;
+  /* maintain the phone aspect ratio of the source crop (303:647 ≈ 0.468) */
+  aspect-ratio:303/647;
+  background-image:url('/download-app-mobile-preview.webp');
+  background-size:400% 200%;
+  border-radius:12px;
+  box-shadow:0 8px 24px rgba(22,58,99,.15);
+  overflow:hidden;
+}
+
+.screenLabel{font-size:.8rem;font-weight:700;color:var(--dn);letter-spacing:.06em;text-transform:uppercase;text-align:center}
+
+/* ── Install guide ── */
+.installGuide{padding:clamp(38px,6vw,64px) 0;background:#f4f7fb}
+.installGuide h2{margin-bottom:22px}
+.guideGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.guideGrid>div{padding:18px;border:1px solid var(--dl);border-radius:8px;background:#fff}
+.guideGrid strong{color:var(--dn)}
+.guideGrid p{margin:8px 0 0;color:var(--dm);font-size:.9rem;line-height:1.6}
+
+@media(max-width:900px){
+  .screenGrid{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+}
+@media(max-width:760px){
+  .wrap{width:min(100% - 28px,540px)}
+  .heroGrid{grid-template-columns:1fr;gap:20px}
+  .breadcrumb{margin-bottom:28px}
+  .hero h1{max-width:12ch;font-size:clamp(2.45rem,11vw,3.3rem)}
+  .heroPreview{max-width:390px}
+  .heroImage{max-height:480px}
+  .heroActions{align-items:stretch}
+  .downloadButton,.screenshotLink{flex:1}
+  .guideGrid{grid-template-columns:1fr}
+  .screenGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+}
+@media(max-width:420px){
+  .screenGrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}

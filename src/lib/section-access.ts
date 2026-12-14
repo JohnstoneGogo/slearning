@@ -1,5 +1,5 @@
 import { canViewPdfSection, isSectionPageAllowed } from "./pdf-outline";
-export { isTableOfContentsSection } from "./pdf-outline";
+export { isTableOfContentsSection, firstContentSectionIndex, publicPreviewSectionIndices } from "./pdf-outline";
 
 export function canReadSectionPage(
   hasFullAccess: boolean,

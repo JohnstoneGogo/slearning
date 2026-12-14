@@ -116,9 +116,10 @@ export const getCourse = async (id: number) => {
     }),
   };
 };
+const escHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#x27;');
 export const getReviews = async (courseId: number) =>
   (await prisma.review.findMany({ where: { courseId, status: 'published' }, orderBy: { id: 'desc' }, take: 50, include: { user: { select: { fullName: true, country: true } } } }))
-    .map(r => ({ rating: r.rating, body: r.body, createdAt: r.createdAt, name: r.user.fullName.split(' ')[0], country: r.user.country }));
+    .map(r => ({ rating: r.rating, body: escHtml(r.body ?? ''), createdAt: r.createdAt, name: escHtml(r.user.fullName.split(' ')[0]), country: r.user.country }));
 export const getCertificate = async (code: string) => {
   const e = await prisma.enrollment.findUnique({ where: { certCode: code.toUpperCase() }, include: { user: { select: { fullName: true } }, course: { select: { title: true } } } });
   return e ? { completedAt: e.completedAt, certCode: e.certCode, fullName: e.user.fullName, title: e.course.title } : fail(404, 'Certificate not found.');
@@ -208,7 +209,7 @@ export const getDiscussion = async (courseId: number, lessonId?: number) =>
     where: { courseId, status: 'published', ...(lessonId ? { lessonId } : {}) },
     orderBy: { id: 'desc' }, take: 60,
     include: { user: { select: { fullName: true, country: true, avatarUrl: true } } },
-  })).map(p => ({ id: p.id, lesson_id: p.lessonId, body: p.body, createdAt: p.createdAt, name: p.user.fullName, country: p.user.country, avatar_url: p.user.avatarUrl }));
+  })).map(p => ({ id: p.id, lesson_id: p.lessonId, body: escHtml(p.body ?? ''), createdAt: p.createdAt, name: escHtml(p.user.fullName), country: p.user.country, avatar_url: p.user.avatarUrl }));
 
 export const getLessonResources = async (lessonId: number) =>
   (await prisma.lessonResource.findMany({ where: { lessonId }, orderBy: [{ sort: 'asc' }, { id: 'asc' }] }))

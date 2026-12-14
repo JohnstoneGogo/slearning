@@ -55,7 +55,9 @@ export default function Learn({ id }: { id: string }) {
       <div><h1 style={{ fontSize: '1.7rem' }}>{cur.title}</h1>{body}
         {cert && <div className="notice mt"><div><h3>Course complete</h3><span className="muted">Your certificate is ready.</span></div><Link className="btn primary" href={`/certificate/${cert}`}>View certificate</Link></div>}
         {!locked && <div className="row mt">{prev && <Link className="btn" href={`/learn/${c.id}?lesson=${prev.id}`}>Previous</Link>}
-          {!cert && <button className="btn primary" disabled={busy} onClick={complete}>{isDone ? (next ? 'Next lesson' : 'Finish') : next ? 'Mark complete and continue' : 'Mark complete'}</button>}</div>}
+          {!cert && (lesson?.kind === 'pdf' && !isDone
+            ? <span className="muted" style={{ fontSize: '0.9rem' }}>Pass all section knowledge checks to complete this lesson.</span>
+            : <button className="btn primary" disabled={busy} onClick={complete}>{isDone ? (next ? 'Next lesson' : 'Finish') : next ? 'Mark complete and continue' : 'Mark complete'}</button>)}</div>}
       </div>
     </div></section></div>;
 }

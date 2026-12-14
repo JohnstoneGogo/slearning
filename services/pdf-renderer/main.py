@@ -17,6 +17,7 @@ import os
 import pathlib
 import tempfile
 import time
+from typing import Literal
 from urllib.parse import urlparse
 
 import httpx
@@ -39,6 +40,7 @@ class RenderRequest(BaseModel):
     pdf_url: str
     page: int = Field(ge=1)               # 1-based
     width: int = Field(default=1100, ge=200)
+    scale: Literal[0.5, 1.0] = 1.0
     doc_id: str | None = None             # lets repeat page requests reuse the download
     watermark: str | None = None          # non-sensitive member ID, e.g. "SL1234567"
 
@@ -126,7 +128,7 @@ def render_page(req: RenderRequest, authorization: str | None = Header(default=N
         if req.page > len(doc):
             raise HTTPException(400, f"Page out of range (PDF has {len(doc)} pages)")
         page = doc[req.page - 1]
-        zoom = min(req.width, MAX_WIDTH) / page.rect.width
+        zoom = min(req.width * req.scale, MAX_WIDTH) / page.rect.width
         pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
 
         # Subtle watermark: member ID in a light, small font at the bottom-right.

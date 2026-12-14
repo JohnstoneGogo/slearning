@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errMsg } from "@/lib/api";
 import { useAuth } from "@/components/Providers";
 import type { PdfSection } from "@/lib/pdf-outline";
+import { nextPdfPageToPreload, type PdfPageScale } from "@/lib/pdf-render-options";
 
 interface SectionQuizQuestion {
   id: number;
@@ -15,6 +16,7 @@ interface SectionQuizQuestion {
 interface SectionQuiz {
   questions: SectionQuizQuestion[];
   pass_percent: number;
+  pass_mark: number;
   best_score: number;
   attempts: number;
   completed: boolean;
@@ -40,7 +42,7 @@ interface QuizAttemptResult {
   completed: boolean;
 }
 
-type Stage = "reader" | "quiz-start" | "question" | "feedback" | "result" | "complete";
+type Stage = "reader" | "quiz-start" | "question" | "feedback" | "result" | "complete" | "unlock";
 
 export default function SectionLearningWindow({
   lessonId,
@@ -49,6 +51,7 @@ export default function SectionLearningWindow({
   onClose,
   onContinueNext,
   onSectionPassed,
+  isPreviewSection = false,
 }: {
   lessonId: number;
   section: PdfSection;
@@ -56,13 +59,18 @@ export default function SectionLearningWindow({
   onClose: () => void;
   onContinueNext: () => void;
   onSectionPassed: (bestScore: number) => void;
+  isPreviewSection?: boolean;
 }) {
   const { me } = useAuth();
   const [page, setPage] = useState(section.start_page ?? 0);
   const [imageUrl, setImageUrl] = useState("");
+  const [imagePage, setImagePage] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [dataSaver, setDataSaver] = useState(false);
+  const [settingsReady, setSettingsReady] = useState(false);
+  const [nextPageReady, setNextPageReady] = useState(false);
   const [stage, setStage] = useState<Stage>("reader");
   const [quiz, setQuiz] = useState<SectionQuiz | null>(null);
   const [quizLoading, setQuizLoading] = useState(false);
@@ -74,13 +82,63 @@ export default function SectionLearningWindow({
   const [submitting, setSubmitting] = useState(false);
   const dialogRef = useRef<HTMLElement>(null);
   const stageHeadingRef = useRef<HTMLHeadingElement>(null);
+  const pageBlobCache = useRef(new Map<string, Blob>());
+  const pageRequests = useRef(new Map<string, Promise<Blob>>());
   const start = section.start_page ?? 0;
   const end = section.end_page ?? 0;
+  const imageScale: PdfPageScale = dataSaver ? 0.5 : 1;
   const pageCount = Math.max(0, end - start + 1);
   const pageInSection = page - start + 1;
   const progress = pageCount ? Math.round((pageInSection / pageCount) * 100) : 0;
   const atEnd = page >= end;
   const currentQuestion = quiz?.questions[questionIndex];
+
+  useEffect(() => {
+    setDataSaver(window.localStorage.getItem("slearning-pdf-data-saver") === "true");
+    setSettingsReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (settingsReady) {
+      window.localStorage.setItem("slearning-pdf-data-saver", String(dataSaver));
+    }
+  }, [dataSaver, settingsReady]);
+
+  const loadPageBlob = useCallback((targetPage: number, scale: PdfPageScale) => {
+    const key = `${targetPage}:${scale}`;
+    const cached = pageBlobCache.current.get(key);
+    if (cached) return Promise.resolve(cached);
+    const pending = pageRequests.current.get(key);
+    if (pending) return pending;
+
+    const request = fetch(
+      `/api/v1/lessons/${lessonId}/sections/${section.id}/pages/${targetPage}?scale=${scale}`,
+      { credentials: "same-origin", cache: "no-store" },
+    )
+      .then(async response => {
+        if (!response.ok) {
+          const body = await response.json().catch(() => null);
+          throw new Error(body?.error || "This page could not be loaded.");
+        }
+        const contentType = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+        if (contentType !== "image/png" && contentType !== "image/jpeg") {
+          throw new Error("The page preview returned an unsupported image.");
+        }
+        return response.blob();
+      })
+      .then(blob => {
+        pageBlobCache.current.set(key, blob);
+        while (pageBlobCache.current.size > 2) {
+          const oldest = pageBlobCache.current.keys().next().value;
+          if (oldest === undefined) break;
+          pageBlobCache.current.delete(oldest);
+        }
+        return blob;
+      })
+      .finally(() => pageRequests.current.delete(key));
+    pageRequests.current.set(key, request);
+    return request;
+  }, [lessonId, section.id]);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -142,53 +200,69 @@ export default function SectionLearningWindow({
   }, [end, onClose, stage, start]);
 
   useEffect(() => {
+    if (!settingsReady) return;
     if (start < 1 || end < start || page < start || page > end) {
       setLoading(false);
       setError("This section does not have a valid page range.");
       return;
     }
 
-    const controller = new AbortController();
+    const key = `${page}:${imageScale}`;
+    let active = true;
     let objectUrl = "";
     setLoading(true);
     setError("");
+    setImagePage(null);
     setImageUrl("");
-    fetch(`/api/v1/lessons/${lessonId}/sections/${section.id}/pages/${page}`, {
-      credentials: "same-origin",
-      cache: "no-store",
-      signal: controller.signal,
-    })
-      .then(async response => {
-        if (!response.ok) {
-          const body = await response.json().catch(() => null);
-          throw new Error(body?.error || "This page could not be loaded.");
-        }
-        const contentType = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
-        if (contentType !== "image/png" && contentType !== "image/jpeg") {
-          throw new Error("The page preview returned an unsupported image.");
-        }
-        return response.blob();
-      })
+    setNextPageReady(false);
+    loadPageBlob(page, imageScale)
       .then(blob => {
-        if (controller.signal.aborted) return;
+        if (!active) return;
+        pageBlobCache.current.delete(key);
         objectUrl = URL.createObjectURL(blob);
         setImageUrl(objectUrl);
+        setImagePage(page);
         setLoading(false);
       })
       .catch((cause: unknown) => {
-        if (controller.signal.aborted) return;
+        if (!active) return;
         setLoading(false);
         setError(errMsg(cause));
       });
 
     return () => {
-      controller.abort();
+      active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [end, lessonId, page, retry, section.id, start]);
+  }, [end, imageScale, loadPageBlob, page, retry, settingsReady, start]);
+
+  useEffect(() => {
+    const nextPage = nextPdfPageToPreload(page, end);
+    if (stage !== "reader" || !settingsReady || imagePage !== page || nextPage === null) {
+      setNextPageReady(false);
+      return;
+    }
+
+    let active = true;
+    setNextPageReady(false);
+    loadPageBlob(nextPage, imageScale)
+      .then(() => {
+        if (active) setNextPageReady(true);
+      })
+      .catch(() => {
+        if (active) setNextPageReady(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [end, imagePage, imageScale, loadPageBlob, page, settingsReady, stage]);
 
   const beginQuiz = useCallback(async () => {
-    if (!me) return;
+    if (!me || me.status !== 'activated') {
+      setStage("unlock");
+      return;
+    }
     setQuizLoading(true);
     setQuizError("");
     try {
@@ -356,9 +430,24 @@ export default function SectionLearningWindow({
                   </div>
                 )}
                 {imageUrl && <img src={imageUrl} alt={`Page ${page} of ${section.title}`} />}
+                {nextPageReady && (
+                  <p className="section-window-ready-status" role="status">Next page ready</p>
+                )}
               </div>
               <aside className="section-window-aside" aria-label="Section details">
                 <h3>About this section</h3>
+                <label className="section-window-data-saver">
+                  <input
+                    type="checkbox"
+                    checked={dataSaver}
+                    disabled={!settingsReady}
+                    onChange={event => setDataSaver(event.currentTarget.checked)}
+                  />
+                  <span>
+                    <strong>Data saver</strong>
+                    <small>Use lower-resolution page images</small>
+                  </span>
+                </label>
                 <dl>
                   <div><dt>Estimated study time</dt><dd>{section.minutes} min</dd></div>
                   <div><dt>Pages in section</dt><dd>{pageCount}</dd></div>
@@ -384,7 +473,7 @@ export default function SectionLearningWindow({
                 <span aria-hidden="true">←</span> Previous
               </button>
               {atEnd ? (
-                me ? (
+                me && me.status === 'activated' ? (
                   <button
                     type="button"
                     className="btn primary"
@@ -394,7 +483,14 @@ export default function SectionLearningWindow({
                     {quizLoading ? "Loading quiz…" : "Check your understanding"}
                   </button>
                 ) : (
-                  <Link className="btn primary" href="/login">Log in to take the quiz</Link>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={loading || Boolean(error)}
+                    onClick={() => void beginQuiz()}
+                  >
+                    {isPreviewSection ? "See what comes next" : "Continue"}
+                  </button>
                 )
               ) : (
                 <button
@@ -407,9 +503,9 @@ export default function SectionLearningWindow({
                 </button>
               )}
             </footer>
-            {(quizError || (atEnd && !me)) && (
-              <p className="section-window-login-note" role={quizError ? "alert" : undefined}>
-                {quizError || "Log in to take the knowledge check and save your completion."}
+            {(quizError) && (
+              <p className="section-window-login-note" role="alert">
+                {quizError}
               </p>
             )}
           </>
@@ -417,7 +513,10 @@ export default function SectionLearningWindow({
           <main className="section-window-quiz-state">
             <p className="section-window-eyebrow">Check your understanding</p>
             <h3 ref={stageHeadingRef} tabIndex={-1}>Ready for the knowledge check?</h3>
-            <p>Answer {quiz?.questions.length} questions. You need {quiz?.pass_percent}% to pass. You can retry if needed.</p>
+            <p>
+          {quiz && quiz.pass_mark > 0
+            ? <>Get <strong>{quiz.pass_mark}</strong> of <strong>{quiz.questions.length}</strong> right to unlock the next section.</>            : <>Answer {quiz?.questions.length} questions to unlock the next section.</>}
+        </p>
             {quiz && quiz.attempts > 0 && (
               <p className="section-window-quiz-record">
                 Best score: <strong>{quiz.best_score}%</strong> · Attempts: {quiz.attempts}
@@ -454,9 +553,9 @@ export default function SectionLearningWindow({
             </fieldset>
             {quizError && <p className="section-window-quiz-error" role="alert">{quizError}</p>}
             <footer className="section-window-quiz-actions">
-              <span>{quiz?.pass_percent}% required to pass</span>
+              <span>Question {questionIndex + 1} of {quiz?.questions.length}</span>
               <button type="button" className="btn primary" disabled={selectedAnswer === null || submitting} onClick={() => void submitAnswer()}>
-                {submitting ? "Checking…" : "Submit answer"}
+                {submitting ? "Checking…" : "Check answer"}
               </button>
             </footer>
           </main>
@@ -477,7 +576,7 @@ export default function SectionLearningWindow({
             )}
             <div className="section-window-finish-actions">
               <button type="button" className="btn primary" onClick={continueQuiz}>
-                {questionIndex + 1 < (quiz?.questions.length ?? 0) ? "Next question" : attemptResult?.passed ? "View completion" : "View results"}
+                Continue
               </button>
             </div>
           </main>
@@ -517,6 +616,21 @@ export default function SectionLearningWindow({
                 setAttemptResult(null);
                 setStage("quiz-start");
               }}>Retake quiz</button>
+            </div>
+          </main>
+        ) : stage === "unlock" ? (
+          <main className="section-window-quiz-state">
+            <div className="section-window-finish-mark" aria-hidden="true">🔒</div>
+            <p className="section-window-eyebrow">Preview complete</p>
+            <h3 ref={stageHeadingRef} tabIndex={-1}>Unlock the full course</h3>
+            <p>
+              You&apos;ve finished the free preview of <strong>{section.title}</strong>.
+              Activate your account to access all sections, knowledge checks, and your certificate.
+            </p>
+            <div className="section-window-finish-actions">
+              <Link className="btn primary" href="/activate">Activate account</Link>
+              {!me && <Link className="btn" href="/login">Log in</Link>}
+              <button type="button" className="btn" onClick={onClose}>Back to course</button>
             </div>
           </main>
         ) : null}

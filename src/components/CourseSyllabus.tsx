@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { api, errMsg } from "@/lib/api";
 import { useAuth } from "@/components/Providers";
 import { PdfOutlineView } from "@/components/PdfOutlineView";
-import { readPdfOutline, type PdfOutlineData } from "@/lib/pdf-outline";
+import { readPdfOutline, firstContentSectionIndex, type PdfOutlineData } from "@/lib/pdf-outline";
 
 interface SyllabusLesson {
   id: number;
@@ -100,14 +100,20 @@ export default function CourseSyllabus({
             <summary>{summary}</summary>
             {isPdf && lesson.outlineStatus === "pending" ? (
               <p className="course-lesson-content muted">Outline is being prepared.</p>
-            ) : isPdf && ready && outline ? (
-              <PdfOutlineView
-                outline={outline}
-                lessonId={fullOutline ? lesson.id : undefined}
-                showPageRanges={fullOutline}
-                showTotal={false}
-              />
-            ) : (
+            ) : isPdf && ready && outline ? (() => {
+              const fullFlat = memberOutlines[lesson.id]?.flat ?? outline.flat;
+              const firstContentIdx = firstContentSectionIndex(fullFlat);
+              const firstContentSectionId = firstContentIdx >= 0 ? fullFlat[firstContentIdx].id : undefined;
+              return (
+                <PdfOutlineView
+                  outline={outline}
+                  lessonId={fullOutline ? lesson.id : undefined}
+                  showPageRanges={fullOutline}
+                  showTotal={false}
+                  firstContentSectionId={!hasAccess && lesson.preview ? firstContentSectionId : undefined}
+                />
+              );
+            })() : (
               <p className="course-lesson-content muted">Open the lesson to view its content.</p>
             )}
           </details>

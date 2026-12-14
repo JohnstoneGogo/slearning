@@ -175,6 +175,16 @@ export default function Header({ name, categories }: { name: string; categories:
     }
   };
 
+  const downloadLink = (className: string, closeMenu = false) => (
+    <Link href="/download" className={className} onClick={closeMenu ? () => setOpen(false) : undefined}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+        <path d="m7 10 5 5 5-5M12 15V3" />
+      </svg>
+      Download app
+    </Link>
+  );
+
   if (path === '/login' || path === '/signup') return null;
 
   return (
@@ -207,6 +217,7 @@ export default function Header({ name, categories }: { name: string; categories:
                   <Link className={on('/profile')} href="/profile">Profile</Link>
                   {me.role === 'admin' && <Link href="/admin" className={on('/admin')}>Admin</Link>}
                   <HelpDropdown path={path} desktop />
+                  {downloadLink('btn sm nav-download')}
                   <button ref={bellRef} className="btn sm bell" onClick={togglePanel}
                     aria-label={`Notifications${unread > 0 ? `, ${unread} unread` : ''}`}
                     aria-expanded={panel} aria-haspopup="true">
@@ -223,6 +234,7 @@ export default function Header({ name, categories }: { name: string; categories:
                   <a href="/#how">How it works</a>
                   <a href="/#why">Why us</a>
                   <HelpDropdown path={path} desktop />
+                  {downloadLink('btn sm nav-download')}
                   <Link className="btn sm nav-login" href="/login">Log in</Link>
                   <Link className="btn sm primary nav-signup" href="/signup">Sign up free</Link>
                 </>
@@ -322,6 +334,7 @@ export default function Header({ name, categories }: { name: string; categories:
                   <Link className={on('/profile')} href="/profile" onClick={() => setOpen(false)}>Profile</Link>
                   {me.role === 'admin' && <Link href="/admin" className={on('/admin')} onClick={() => setOpen(false)}>Admin</Link>}
                   <HelpDropdown path={path} />
+                  {downloadLink('btn block nav-download', true)}
                   <div className="drawer-divider" />
                   <button className="btn block" onClick={logout}>Log out</button>
                 </>
@@ -333,6 +346,7 @@ export default function Header({ name, categories }: { name: string; categories:
                   <a href="/#how" onClick={() => setOpen(false)}>How it works</a>
                   <a href="/#why" onClick={() => setOpen(false)}>Why us</a>
                   <HelpDropdown path={path} />
+                  {downloadLink('btn block nav-download', true)}
                   <div className="drawer-divider" />
                   <Link className="btn block nav-login" href="/login" onClick={() => setOpen(false)}>Log in</Link>
                   <Link className="btn block primary nav-signup" href="/signup" onClick={() => setOpen(false)}>Sign up free</Link>

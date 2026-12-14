@@ -43,6 +43,7 @@ const NAV: [string, [string, string, string][]][] = [
   ]],
   ['People', [
     ['users', '◎', 'Learners'],
+    ['kyc', '▣', 'KYC checks'],
     ['instructors', '♙', 'Team & roles'],
   ]],
   ['Learning', [
@@ -56,6 +57,7 @@ const NAV: [string, [string, string, string][]][] = [
     ['payments', '$', 'Payments'],
     ['withdrawals', '↗', 'Payouts & withdrawals'],
     ['reviews', '☆', 'Reviews & feedback'],
+    ['analytics', '◈', 'Analytics & NPS'],
     ['support', '◌', 'Support'],
     ['audit', '≡', 'Audit log'],
   ]],
@@ -423,6 +425,64 @@ async function screenUsers(q = '', status = '', role = 'member', page = 1) {
   });
 }
 
+// ── KYC checks ───────────────────────────────────────────────────────────────────────────────────────
+async function screenKyc(status = 'all') {
+  const params = status && status !== 'all' ? '?status=' + status : '';
+  const rows = await api('/admin/kyc' + params);
+  const kycPill = (s: string) =>
+    pill(s, s === 'verified' ? 'green' : s === 'rejected' ? 'red' : s === 'pending' ? 'yellow' : 'grey');
+  const tabs = ['all', 'none', 'pending', 'verified', 'rejected'];
+  main(`
+<div class="cms-page-head">
+  <div><h1>KYC Checks</h1><p class="cms-sub">Payout account name-match results. No raw ID data is stored.</p></div>
+  <span class="cms-pill grey">${rows.length} records</span>
+</div>
+<div class="cms-tabs">${tabs.map(t => `<button class="cms-tab${status===t?' on':''}" data-kt="${t}">${t.replace('_',' ')}</button>`).join('')}</div>
+<div class="cms-card mt">
+  <div class="cms-table-wrap">
+    <table class="cms-table">
+      <thead><tr><th>User</th><th>Country</th><th>Kind</th><th>Provider</th><th>Match</th><th>Ratio</th><th>KYC status</th><th>Tier</th><th>Date</th><th></th></tr></thead>
+      <tbody>
+      ${rows.map((r: any) => {
+        const result = r.result || {};
+        return `<tr>
+          <td><b>${esc(r.username)}</b><br><small class="cms-sub">${esc(r.member_id)}</small></td>
+          <td>${esc(r.country)}</td>
+          <td>${pill(r.kind.replace('_',' '), 'grey')}</td>
+          <td>${esc(r.provider)}</td>
+          <td>${result.matched ? pill('\u2713 Match', 'green') : pill('\u2717 Mismatch', 'red')}</td>
+          <td>${typeof result.ratio === 'number' ? (result.ratio * 100).toFixed(1) + '%' : '\u2014'}</td>
+          <td>${kycPill(r.kyc_status)}</td>
+          <td>${r.kyc_tier}</td>
+          <td>${fmtShort(r.created_at)}</td>
+          <td class="cms-actions">
+            <button class="cms-btn sm primary" data-ka="approve" data-ku="${r.user_id}">Approve</button>
+            <button class="cms-btn sm red" data-ka="reject" data-ku="${r.user_id}">Reject</button>
+            <button class="cms-btn sm" data-ka="request-info" data-ku="${r.user_id}">Request info</button>
+          </td>
+        </tr>`;
+      }).join('') || '<tr><td colspan="10" class="cms-empty">No KYC checks yet.</td></tr>'}
+      </tbody>
+    </table>
+  </div>
+</div>`);
+  $$('.cms-tab[data-kt]').forEach((b: any) => b.onclick = () => screenKyc(b.dataset.kt));
+  $$('[data-ka]').forEach((b: any) => b.onclick = async () => {
+    const action = b.dataset.ka as string;
+    let note = '';
+    if (action === 'reject' || action === 'request-info') {
+      const prompt = action === 'reject' ? 'Rejection reason (shown to user):' : 'Message to user:';
+      note = window.prompt(prompt) ?? '';
+      if (note === null) return;
+    }
+    if (!confirm(`${action.replace('-', ' ')} this user's KYC?`)) return;
+    try {
+      await api(`/admin/kyc/${b.dataset.ku}/${action}`, { body: { note } });
+      toast('Done.'); screenKyc(status);
+    } catch (x: any) { toast(x.message, 'err'); }
+  });
+}
+
 // ── Instructors ────────────────────────────────────────────────────────────
 async function screenInstructors() {
   const rows = await api('/admin/instructors');
@@ -606,6 +666,107 @@ async function screenWithdrawals() {
   </tbody></table></div></div>
   <p class="cms-sub mt">Approve sends the payout via the payment provider. "Mark paid" is for manual payouts. Rejecting returns funds to the user's balance.</p>`);
   $$('[data-w]').forEach((b: any) => b.onclick = async () => { if (!confirm(b.dataset.a + ' this withdrawal?')) return; try { await api('/admin/withdrawals/' + b.dataset.w, { method: 'PATCH', body: { action: b.dataset.a } }); screenWithdrawals(); } catch (x: any) { toast(x.message, 'err'); } });
+}
+
+// ── Analytics & NPS ───────────────────────────────────────────────────────────────────────────────────────
+async function screenAnalytics() {
+  const d = await api('/admin/analytics');
+  const KINDS = ['signup_started','activation_paid','section_started','section_completed','quiz_passed','quiz_failed','day7_return','referral_credited','first_certificate'];
+  const LABELS: Record<string,string> = {
+    signup_started:'Signups started', activation_paid:'Activations paid',
+    section_started:'Sections started', section_completed:'Sections completed',
+    quiz_passed:'Quizzes passed', quiz_failed:'Quizzes failed',
+    day7_return:'Day-7 returns', referral_credited:'Referrals credited',
+    first_certificate:'First certificates',
+  };
+  const COLORS: Record<string,string> = {
+    signup_started:'#3b82f6', activation_paid:'#22c55e', section_started:'#f59e0b',
+    section_completed:'#10b981', quiz_passed:'#8b5cf6', quiz_failed:'#ef4444',
+    day7_return:'#0ea5e9', referral_credited:'#f97316', first_certificate:'#d97706',
+  };
+
+  // Funnel
+  const funnelMax = Math.max(1, ...d.funnel.map((f: any) => f.users));
+  const funnelHtml = d.funnel.map((f: any, i: number) => {
+    const pct = Math.round((f.users / funnelMax) * 100);
+    const drop = i > 0 && d.funnel[i-1].users > 0
+      ? Math.round((1 - f.users / d.funnel[i-1].users) * 100) : 0;
+    return `<div class="cms-funnel-step">
+      <div class="cms-funnel-label">${esc(LABELS[f.kind] || f.kind)}</div>
+      <div class="cms-funnel-bar-wrap"><div class="cms-funnel-bar" style="width:${pct}%"></div></div>
+      <div class="cms-funnel-count"><b>${f.users}</b>${i > 0 ? ` <span class="cms-trend dn">▼${drop}%</span>` : ''}</div>
+    </div>`;
+  }).join('');
+
+  // Weekly table
+  const weekLabels = Array.from({ length: d.weeks }, (_, i) => {
+    const d2 = new Date(Date.now() - (d.weeks - 1 - i) * 7 * 864e5);
+    return d2.toLocaleDateString('en', { month: 'short', day: 'numeric' });
+  });
+  const tableRows = KINDS.map(k => {
+    const counts: number[] = d.buckets[k] || Array(d.weeks).fill(0);
+    const total = counts.reduce((s: number, v: number) => s + v, 0);
+    return `<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${COLORS[k]};margin-right:6px"></span>${esc(LABELS[k])}</td>${counts.map((v: number) => `<td>${v||''}</td>`).join('')}<td><b>${total}</b></td></tr>`;
+  }).join('');
+
+  // NPS
+  const nps = d.nps;
+  const npsCategory = (score: number) => score >= 9 ? 'Promoter' : score >= 7 ? 'Passive' : 'Detractor';
+  const promoters = nps.distribution.filter((r: any) => r.score >= 9).reduce((s: number, r: any) => s + r.count, 0);
+  const detractors = nps.distribution.filter((r: any) => r.score <= 6).reduce((s: number, r: any) => s + r.count, 0);
+  const npsScore = nps.count > 0 ? Math.round(((promoters - detractors) / nps.count) * 100) : null;
+  const distMax = Math.max(1, ...nps.distribution.map((r: any) => r.count));
+  const distHtml = nps.distribution.map((r: any) => {
+    const h = Math.round((r.count / distMax) * 60);
+    const cat = npsCategory(r.score);
+    const col = cat === 'Promoter' ? '#22c55e' : cat === 'Passive' ? '#f59e0b' : '#ef4444';
+    return `<div class="cms-nps-bar-col" title="Score ${r.score}: ${r.count} response${r.count!==1?'s':''} (${cat})">
+      <div class="cms-nps-bar" style="height:${h}px;background:${col}"></div>
+      <div class="cms-nps-label">${r.score}</div>
+    </div>`;
+  }).join('');
+
+  main(`
+<div class="cms-page-head">
+  <div><h1>Analytics &amp; NPS</h1><p class="cms-sub">Privacy-conscious event counts. No content text or PII beyond internal user IDs.</p></div>
+</div>
+
+<div class="cms-dash-grid">
+  <div class="cms-card" style="grid-column:1/-1">
+    <div class="cms-card-head"><h3>Conversion funnel</h3><p class="cms-sub">Unique users who reached each stage (all-time)</p></div>
+    <div class="cms-funnel">${funnelHtml}</div>
+  </div>
+
+  <div class="cms-card" style="grid-column:1/-1">
+    <div class="cms-card-head"><h3>Weekly event counts</h3><p class="cms-sub">Last ${d.weeks} weeks</p></div>
+    <div class="cms-table-wrap">
+      <table class="cms-table cms-analytics-table">
+        <thead><tr><th>Event</th>${weekLabels.map((l: string) => `<th>${esc(l)}</th>`).join('')}<th>Total</th></tr></thead>
+        <tbody>${tableRows}</tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="cms-card">
+    <div class="cms-card-head"><h3>NPS — "How likely are you to recommend S Learning?"</h3></div>
+    ${nps.count === 0
+      ? '<p class="cms-empty">No responses yet. The prompt appears once after a learner earns their first certificate.</p>'
+      : `<div class="cms-nps-summary">
+          <div class="cms-nps-score" title="Net Promoter Score = % Promoters − % Detractors">
+            <span class="cms-kpi-val">${npsScore !== null ? (npsScore > 0 ? '+' : '') + npsScore : '—'}</span>
+            <span class="cms-sub">NPS score</span>
+          </div>
+          <div class="cms-nps-meta">
+            <div><b>${nps.avg ?? '—'}</b> <span class="cms-sub">avg score</span></div>
+            <div><b>${nps.count}</b> <span class="cms-sub">responses</span></div>
+            <div><b>${promoters}</b> <span class="cms-sub" style="color:#22c55e">promoters (9–10)</span></div>
+            <div><b>${detractors}</b> <span class="cms-sub" style="color:#ef4444">detractors (0–6)</span></div>
+          </div>
+        </div>
+        <div class="cms-nps-dist">${distHtml}</div>`
+    }
+  </div>
+</div>`);
 }
 
 // ── Audit log ──────────────────────────────────────────────────────────────
@@ -839,6 +1000,7 @@ async function crud(name: string, filter?: string, page = 1, q = '', status = ''
 const SCREENS: Record<string, (...args: any[]) => Promise<void>> = {
   overview: screenOverview,
   users: (q='',status='') => screenUsers(q, status),
+  kyc: (status='all') => screenKyc(status),
   instructors: screenInstructors,
   enrollments: (cid='') => screenEnrollments(cid),
   certificates: screenCertificates,
@@ -862,7 +1024,7 @@ async function route() {
   const n = name || 'overview';
   $$('.cms-nav-link').forEach((a:any) => a.classList.toggle('on', a.dataset.page === n || (n==='lessons' && a.dataset.page==='courses')));
   const pageTitle = $('#page-title');
-  if (pageTitle) pageTitle.textContent = ({ overview:'Overview', users:'Learners', instructors:'Team & roles', courses:'Courses', categories:'Course categories', enrollments:'Enrollments', certificates:'Certificates', quizzes:'Quizzes', payments:'Payments', withdrawals:'Payouts & withdrawals', reviews:'Reviews & feedback', support:'Support', pages:'Website content', facts:'Website content', settings:'Settings', audit:'Audit logs', profile:'My profile' } as Record<string,string>)[n] || 'Admin';
+  if (pageTitle) pageTitle.textContent = ({ overview:'Overview', users:'Learners', kyc:'KYC checks', instructors:'Team & roles', courses:'Courses', categories:'Course categories', enrollments:'Enrollments', certificates:'Certificates', quizzes:'Quizzes', payments:'Payments', withdrawals:'Payouts & withdrawals', reviews:'Reviews & feedback', analytics:'Analytics & NPS', support:'Support', pages:'Website content', facts:'Website content', settings:'Settings', audit:'Audit logs', profile:'My profile' } as Record<string,string>)[n] || 'Admin';
   main('<div class="cms-skel"></div>');
   try {
     cats = await api('/categories');
