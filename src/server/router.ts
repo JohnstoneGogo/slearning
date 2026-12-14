@@ -38,8 +38,18 @@ function checkOrigin(req: Request): void {
     if (PROD) throw new HttpError(403, 'Missing Origin header.');
     return;
   }
-  const allowed = APP_URL;
-  if (!origin.startsWith(allowed)) throw new HttpError(403, 'Cross-origin request blocked.');
+  const requestOrigin = (() => {
+    try { return new URL(req.url).origin; }
+    catch { return ''; }
+  })();
+  const allowed = [APP_URL, requestOrigin].filter(Boolean);
+  let originUrl: URL;
+  try { originUrl = new URL(origin); }
+  catch { throw new HttpError(403, 'Cross-origin request blocked.'); }
+  if (!allowed.some(value => {
+    try { return originUrl.origin === new URL(value).origin; }
+    catch { return false; }
+  })) throw new HttpError(403, 'Cross-origin request blocked.');
 }
 
 export async function dispatch(req: Request, segs: string[]): Promise<Response> {

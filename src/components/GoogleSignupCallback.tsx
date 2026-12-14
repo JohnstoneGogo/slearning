@@ -19,6 +19,7 @@ export default function GoogleSignupCallback() {
   const search = useSearchParams();
   const nextPath = search.get('next');
   const nextReferrer = search.get('ref') || '';
+  const oauthCode = search.get('code');
   const oauthError = search.get('error_description') || search.get('error');
   const router = useRouter();
   const { refresh } = useAuth();
@@ -36,6 +37,11 @@ export default function GoogleSignupCallback() {
     let active = true;
     const finishSignIn = async (): Promise<GoogleSignupProfile | null> => {
       if (oauthError) throw new Error(oauthError.replace(/\+/g, ' '));
+
+      if (oauthCode) {
+        const { error: exchangeError } = await supabaseBrowser().auth.exchangeCodeForSession(oauthCode);
+        if (exchangeError) throw exchangeError;
+      }
 
       const { data, error: sessionError } = await supabaseBrowser().auth.getSession();
       if (sessionError) throw sessionError;
@@ -70,7 +76,7 @@ export default function GoogleSignupCallback() {
       router.replace(safeNext(nextPath));
     }).catch(e => { if (active) setError(errMsg(e)); });
     return () => { active = false; };
-  }, [nextPath, nextReferrer, oauthError, refresh, router]);
+  }, [nextPath, nextReferrer, oauthCode, oauthError, refresh, router]);
 
   const completeProfile = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
