@@ -67,6 +67,11 @@ export interface KycCheckRow {
   createdAt: Date;
 }
 type InsertResult<T> = { created: boolean; row: T | null; duplicate?: T | null };
+interface UpdateCall {
+  model: 'payment';
+  where: { id: number; status: string };
+  data: { status: string };
+}
 
 export interface PrismaStub {
   tables: {
