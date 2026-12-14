@@ -1,40 +1,53 @@
-import { SignJWT, jwtVerify } from 'jose';
-import { prisma } from './db';
-import { PROD, fail, secret } from './core';
 import type { User } from '@prisma/client';
+import { prisma } from './db';
+import { fail } from './core';
+import { createSupabaseAuthClient, createSupabaseRequestClient } from './supabase-auth';
 
-const key = () => new TextEncoder().encode(secret());
-export const COOKIE = 'sl_token';
+async function claimsFrom(req: Request) {
+  const bearer = (req.headers.get('authorization') || '').match(/^Bearer\s+(.+)$/i)?.[1];
+  const supabase = createSupabaseRequestClient(req);
+  const { data, error } = await supabase.auth.getClaims(bearer);
+  if (error || !data?.claims) return null;
+  return data.claims;
+}
 
-export const signToken = (userId: number, tokenVersion: number) =>
-  new SignJWT({ id: userId, tv: tokenVersion })
-    .setProtectedHeader({ alg: 'HS256' })
-    .setExpirationTime('7d')
-    .sign(key());
+export async function registerAuthSession(userId: number, accessToken: string) {
+  const { data, error } = await createSupabaseAuthClient().auth.getClaims(accessToken);
+  if (error || !data?.claims || typeof data.claims.session_id !== 'string')
+    throw new Error('Supabase did not return a valid session identifier.');
 
-export const cookieHeader = (token: string | null) =>
-  `${COOKIE}=${token ?? ''}; Path=/; HttpOnly; SameSite=Lax; ${PROD ? 'Secure; ' : ''}Max-Age=${token ? 7 * 86400 : 0}`;
+  await prisma.authSession.upsert({
+    where: { id: data.claims.session_id },
+    create: { id: data.claims.session_id, userId, verifiedAt: new Date() },
+    update: { userId, verifiedAt: new Date(), otpHash: null, otpExpiresAt: null, pendingSession: null },
+  });
+  return data.claims.session_id;
+}
 
-/**
- * Resolves the authenticated user from a request.
- * Accepts an httpOnly cookie (web) or Authorization: Bearer token (mobile app).
- * Validates the token version so password changes and logout-everywhere work.
- */
+export async function authSessionIdFromRequest(req: Request) {
+  const claims = await claimsFrom(req);
+  return typeof claims?.session_id === 'string' ? claims.session_id : null;
+}
+
+export function isAuthorizedAppSession(
+  userId: number,
+  session: { userId: number; verifiedAt: Date | null } | null,
+) {
+  return Boolean(session && session.userId === userId && session.verifiedAt);
+}
+
 export async function userFrom(req: Request): Promise<User | null> {
-  const bearer = (req.headers.get('authorization') || '').replace('Bearer ', '');
-  const cookie = /(?:^|;\s*)sl_token=([^;]+)/.exec(req.headers.get('cookie') || '')?.[1];
-  const t = bearer || cookie;
-  if (!t) return null;
-  try {
-    const { payload } = await jwtVerify(t, key());
-    const u = await prisma.user.findUnique({ where: { id: Number(payload.id) } });
-    if (!u) return null;
-    if (u.suspended) fail(403, 'This account is suspended. Contact support.');
-    // Token version check: if the stored version is higher, this token was invalidated
-    if (typeof payload.tv === 'number' && payload.tv !== u.tokenVersion) return null;
-    return u;
-  } catch (e) {
-    if (e instanceof Error && 'status' in e) throw e;
-    return null;
-  }
+  const claims = await claimsFrom(req);
+  if (!claims || typeof claims.sub !== 'string' || typeof claims.session_id !== 'string') return null;
+
+  const [user, appSession] = await Promise.all([
+    prisma.user.findUnique({ where: { supabaseUserId: claims.sub } }),
+    prisma.authSession.findUnique({
+      where: { id: claims.session_id },
+      select: { userId: true, verifiedAt: true },
+    }),
+  ]);
+  if (!user || !isAuthorizedAppSession(user.id, appSession)) return null;
+  if (user.suspended) fail(403, 'This account is suspended. Contact support.');
+  return user;
 }

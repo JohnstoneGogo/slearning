@@ -2,6 +2,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api, type Me } from '@/lib/api';
+import { supabaseBrowser } from '@/lib/supabase-browser';
 
 interface Auth { me: Me | null; loading: boolean; mounted: boolean; refresh: () => Promise<Me | null>; logout: () => Promise<void>; toast: (m: string) => void }
 const Ctx = createContext<Auth>({ me: null, loading: true, mounted: false, refresh: async () => null, logout: async () => {}, toast: () => {} });
@@ -20,7 +21,16 @@ export default function Providers({ children }: { children: React.ReactNode }) {
   useEffect(() => { setMounted(true); void refresh(); }, [refresh]);
   useEffect(() => { if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {}); }, []);
   const toast = useCallback((m: string) => { setMsg(m); setTimeout(() => setMsg(''), 3500); }, []);
-  const logout = useCallback(async () => { await api('/auth/logout', { method: 'POST', body: {} }).catch(() => {}); setMe(null); window.location.href = '/'; }, []);
+  const logout = useCallback(async () => {
+    try {
+      await api('/auth/logout', { method: 'POST', body: {} });
+    } finally {
+      const { error } = await supabaseBrowser().auth.signOut({ scope: 'local' });
+      setMe(null);
+      window.location.href = '/';
+      if (error) throw error;
+    }
+  }, []);
   return (
     <Ctx.Provider value={{ me, loading, mounted, refresh, logout, toast }}>
       {children}

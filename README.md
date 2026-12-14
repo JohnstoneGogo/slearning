@@ -12,7 +12,7 @@ npx prisma migrate dev --name init   # creates the tables and the first migratio
 npm run db:seed                 # placeholder content + admin user
 npm run dev                     # http://localhost:3000   CMS: /admin
 ```
-Before running `npm run db:seed`, set `ADMIN_USERNAME`, `ADMIN_EMAIL`, and a unique `ADMIN_PASSWORD` of at least 16 characters in `.env`. The seed refuses missing or weak admin credentials; there are no default administrator credentials.
+Before running `npm run db:seed`, set `ADMIN_USERNAME`, `ADMIN_EMAIL`, and a unique `ADMIN_PASSWORD` of at least 16 characters in `.env`. Configure the Supabase URL, service-role key, and public anon/publishable key as described below. The seed refuses missing or weak admin credentials; there are no default administrator credentials. After seeding, link the admin account with `npm run auth:import-supabase-users -- --apply`.
 Production: `npm run build && npm run db:deploy && npm start` (or `docker build -t s-learning .`).
 
 ## Structure
@@ -20,7 +20,7 @@ Production: `npm run build && npm run db:deploy && npm start` (or `docker build 
 prisma/schema.prisma        data model (money = integer minor units)   prisma/seed.ts   placeholder content
 src/app/                    pages (server components for public pages, client components for member screens)
 src/app/api/v1/[[...path]]  one catch-all route handler -> src/server/routes/*  (public, auth, member, learning, admin)
-src/server/                 db, auth (JWT cookie + Bearer), payments (Paystack), providers, ledger helpers, mail
+src/server/                 db, Supabase Auth sessions, payments (Paystack), providers, ledger helpers, mail
 src/components/             UI (Header, Learn player, Withdraw, CMS in components/admin/*)
 ```
 ## Where to change placeholders
@@ -67,6 +67,17 @@ After applying migrations, existing uploaded PDF lessons can be analyzed in smal
 ## Google sign-in
 Set the public Supabase anon/publishable key as `SUPABASE_ANON_KEY` or `SUPABASE_PUBLISHABLE_KEY` in the local and production environments before building. The app can reuse the existing server-side `SUPABASE_URL`; set `NEXT_PUBLIC_SUPABASE_URL` only if you want to override it. The Next.js config exposes only the Supabase URL and public anon/publishable key to browser code. Never use or expose `SUPABASE_SERVICE_ROLE_KEY` for sign-in. Enable Google under **Supabase Dashboard > Authentication > Providers**, then add your app callback (for local development, `http://localhost:3000/auth/google/callback`) to Supabase's allowed redirect URLs. Configure the Google OAuth client with the callback URL shown in the Supabase Google provider settings (`https://YOUR_PROJECT_REF.supabase.co/auth/v1/callback`). New students finish signup by providing their country and WhatsApp number; existing student accounts can sign in using the same verified Google email.
 
+## Supabase Auth sessions
+The web app uses `@supabase/ssr` for cookie-backed sessions and refreshes them in Next.js middleware. The API accepts Supabase access tokens as bearer tokens for mobile clients. Set `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and a public anon/publishable key (`NEXT_PUBLIC_SUPABASE_ANON_KEY` or `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`) in development and production. The service-role key must remain server-only. Configure Supabase Auth email delivery/SMTP for the app's six-digit login challenge; this challenge is app-enforced because Supabase email OTP is not a native second factor.
+
+Existing accounts must be linked before deploying the new auth flow:
+1. Back up the database and apply the additive `20261214090000_supabase_auth_sessions` migration with `npm run db:deploy`.
+2. Run `npm run auth:import-supabase-users` to produce a dry-run report. Existing Supabase identities and accounts without a bcrypt password hash are reported as conflicts and are not changed; resolve these accounts separately.
+3. After reviewing the report, run `npm run auth:import-supabase-users -- --apply`. The script imports bcrypt hashes and stores the corresponding Supabase user IDs. Supabase email confirmation is enabled for imported accounts so existing unverified users can complete password login; the app's separate `User.emailVerified` state remains unchanged. It is safe to rerun and never overwrites an existing Supabase identity.
+4. Deploy the application. Keep legacy `User.passwordHash` values until the new login flow is verified in production; do not clear them as part of this migration.
+
+New signups and instructor accounts are created in Supabase Auth. The app keeps its own `AuthSession` row to authorize sessions only after the email challenge is verified. Account password changes revoke active app sessions and require signing in again.
+
 ## Payments (Paystack, GHS + NGN)
 1. Put your secret key in `PAYSTACK_SECRET_KEY`. Webhook URL in Paystack: `https://YOUR_DOMAIN/api/v1/webhooks/paystack`.
 2. For payouts: fund your Paystack balance and turn **off** "Confirm transfers before sending" in Paystack settings (otherwise transfers wait for an OTP).
@@ -83,7 +94,7 @@ Server-rendered public pages with small client bundles (~108 kB shared JS), gzip
 Immutable ledger (`pending/available/held/withdrawn`), balances derived from it, a PostgreSQL row lock + transaction around withdrawals and activation, idempotency keys, atomic one-time token use, HMAC-SHA512 webhook verification, rate limits, audit log, suspended accounts blocked.
 
 ## Mobile app
-Same endpoints; send `Authorization: Bearer <token>` (returned by `/auth/login`). Admin endpoints: `/api/v1/admin/*`.
+Use the same endpoints. `/api/v1/auth/login` verifies the password and returns a `challenge_id`; submit the emailed code to `/api/v1/auth/otp/verify`, then store the returned Supabase `session` securely. Send its `access_token` as `Authorization: Bearer <access_token>` on authenticated API requests and refresh it with Supabase Auth using the returned refresh token. Admin endpoints: `/api/v1/admin/*`.
 
 ## Before launch
 Legal pages and the referral/reward model need professional review (Ghana + Nigeria). Add 2FA/KYC for withdrawals, backups, monitoring, move rate limits/cache to Redis if you run several servers, and add real content in the CMS.

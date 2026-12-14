@@ -31,6 +31,16 @@ export function validateEnv() {
   secret(); // validates JWT_SECRET length
   if (!process.env.SMTP_URL)
     throw new Error('SMTP_URL is required in production. Emails cannot be sent without it.');
+  if (!process.env.SUPABASE_URL && !process.env.NEXT_PUBLIC_SUPABASE_URL)
+    throw new Error('SUPABASE_URL is required in production.');
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY)
+    throw new Error('SUPABASE_SERVICE_ROLE_KEY is required in production.');
+  if (!(
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+    || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+    || process.env.SUPABASE_ANON_KEY
+    || process.env.SUPABASE_PUBLISHABLE_KEY
+  )) throw new Error('A Supabase anon/publishable key is required in production.');
 }
 
 export class HttpError extends Error {

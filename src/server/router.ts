@@ -25,13 +25,13 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /**
  * Checks the Origin or Referer header on state-changing requests authenticated
- * by cookie to prevent CSRF. Bearer-token requests (mobile app) are exempt.
+ * by Supabase cookies to prevent CSRF. Bearer-token requests (mobile app) are exempt.
  */
 function checkOrigin(req: Request): void {
   if (SAFE_METHODS.has(req.method)) return;
   // Only enforce for cookie-authenticated requests
   const cookie = req.headers.get('cookie') || '';
-  if (!cookie.includes('sl_token=')) return;
+  if (!/(?:^|;\s*)sb-[^=;\s]+-auth-token(?:\.\d+)?=/.test(cookie)) return;
   const origin = req.headers.get('origin') || req.headers.get('referer') || '';
   if (!origin) {
     // No origin header — block in production, allow in dev

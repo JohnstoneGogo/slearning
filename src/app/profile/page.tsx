@@ -1,8 +1,10 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { useRequireAuth } from '@/components/Providers';
 import { api, errMsg } from '@/lib/api';
+import { supabaseBrowser } from '@/lib/supabase-browser';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -38,6 +40,7 @@ function Avatar({ url, name, onUpload }: { url?: string | null; name: string; on
 
 export default function ProfilePage() {
   const { me, refresh, loading } = useRequireAuth();
+  const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -72,7 +75,12 @@ export default function ProfilePage() {
     e.preventDefault(); setErr(''); setMsg('');
     if (pw.password !== pw.confirm) { setErr('Passwords do not match.'); return; }
     setBusy(true);
-    try { await api('/me/password', { body: { current: pw.current, password: pw.password } }); setMsg('Password changed.'); setPw({ current: '', password: '', confirm: '' }); }
+    try {
+      await api('/me/password', { body: { current: pw.current, password: pw.password } });
+      const { error } = await supabaseBrowser().auth.signOut({ scope: 'local' });
+      if (error) throw error;
+      router.replace('/login');
+    }
     catch (x) { setErr(errMsg(x)); } finally { setBusy(false); }
   };
 

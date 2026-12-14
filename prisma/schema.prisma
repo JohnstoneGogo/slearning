@@ -15,13 +15,14 @@ model User {
   memberId      String   @unique
   username      String   @unique
   email         String   @unique
+  supabaseUserId String?  @unique
   fullName      String
   country       String
   phone         String
   referrerId    Int?
   referrer      User?    @relation("Referral", fields: [referrerId], references: [id])
   referrals     User[]   @relation("Referral")
-  passwordHash  String
+  passwordHash  String?
   emailVerified Boolean  @default(false)
   status        String   @default("registered") // registered | activated
   eligible      Boolean  @default(false)
@@ -47,9 +48,24 @@ model User {
   posts         DiscussionPost[]
   support       SupportRequest[]
   sectionProgress SectionProgress[]
+  authSessions  AuthSession[]
   highlights      Highlight[]
   annotations     Annotation[]
   studyNotes      StudyNote[]
+}
+
+model AuthSession {
+  id              String   @id
+  userId          Int
+  createdAt       DateTime @default(now())
+  verifiedAt      DateTime?
+  otpHash         String?
+  otpExpiresAt    DateTime?
+  otpAttempts     Int      @default(0)
+  pendingSession  String?
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 model Token {

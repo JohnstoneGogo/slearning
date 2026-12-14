@@ -744,7 +744,7 @@ async function screenProfile() {
     </div>
   </div>`);
   $('#pf').onsubmit = async (e: any) => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); try { adminMe = await api('/me', { method: 'PATCH', body: { full_name: b.full_name, phone: b.phone } }); toast('Profile updated.'); screenProfile(); } catch (x: any) { $('.cms-err', e.target).textContent = x.message; } };
-  $('#pwf').onsubmit = async (e: any) => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); try { await api('/me/password', { method: 'POST', body: b }); toast('Password changed.'); (e.target as HTMLFormElement).reset(); } catch (x: any) { $('.cms-err', e.target).textContent = x.message; } };
+  $('#pwf').onsubmit = async (e: any) => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); try { await api('/me/password', { method: 'POST', body: b }); window.location.href = '/admin-login'; } catch (x: any) { $('.cms-err', e.target).textContent = x.message; } };
 }
 
 // ── Generic CRUD helpers ───────────────────────────────────────────────────

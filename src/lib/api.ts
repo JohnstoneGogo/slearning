@@ -1,4 +1,4 @@
-// Browser-side API client. Auth is an httpOnly cookie set by the server (the mobile app uses a Bearer token instead).
+// Browser-side API client. The web session is cookie-backed; mobile clients use bearer tokens.
 export class ApiError extends Error { constructor(message: string, public status: number) { super(message); } }
 
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {

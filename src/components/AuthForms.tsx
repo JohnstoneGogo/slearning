@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { api, errMsg } from '@/lib/api';
+import { supabaseBrowser } from '@/lib/supabase-browser';
 import { useAuth } from './Providers';
 import GoogleSignInButton from './GoogleSignInButton';
 
@@ -44,12 +45,17 @@ function AuthIcon({ kind }: { kind: 'login' | 'signup' | 'email' }) {
 function AuthPanel({ initial }: { initial: 'login' | 'signup' }) {
   const [mode, setMode] = useState<Mode>(initial);
   const [animKey, setAnimKey] = useState(0);
-  const sp = useSearchParams(), { refresh } = useAuth(), router = useRouter();
+  const sp = useSearchParams(), { refresh, me, loading } = useAuth(), router = useRouter();
+  const nextPath = sp.get('next');
   const fl = useForm({ identifier: '', password: '' });
   const fs = useForm({ username: '', full_name: '', email: '', country: 'GH', phone: '', referrer_id: sp.get('ref') || '', password: '', confirm_password: '' });
   const [show, setShow] = useState(false);
-  const [userId, setUserId] = useState<number | null>(null);
+  const [challengeId, setChallengeId] = useState<string | null>(null);
   const [otp, setOtp] = useState(''), [otpErr, setOtpErr] = useState(''), [otpBusy, setOtpBusy] = useState(false);
+
+  useEffect(() => {
+    if (!loading && me) router.replace(nextPath || '/dashboard');
+  }, [loading, me, nextPath, router]);
 
   const switchTo = (next: 'login' | 'signup') => {
     if (next === mode) return;
@@ -60,7 +66,11 @@ function AuthPanel({ initial }: { initial: 'login' | 'signup' }) {
   const submitOtp = async (e: React.FormEvent) => {
     e.preventDefault(); setOtpErr(''); setOtpBusy(true);
     try {
-      await api('/auth/otp/verify', { body: { user_id: userId, code: otp } });
+      const { session } = await api<{ session: { access_token: string; refresh_token: string } }>('/auth/otp/verify', {
+        body: { challenge_id: challengeId, code: otp },
+      });
+      const { error } = await supabaseBrowser().auth.setSession(session);
+      if (error) throw error;
       await refresh();
       router.push(sp.get('next') || '/dashboard');
     } catch (x) { setOtpErr(errMsg(x)); setOtpBusy(false); }
@@ -76,7 +86,7 @@ function AuthPanel({ initial }: { initial: 'login' | 'signup' }) {
       )}
 
       <div key={animKey} className="card formcard auth-panel auth-slide-in">
-        {mode === 'otp' && userId ? (
+        {mode === 'otp' && challengeId ? (
           <form onSubmit={submitOtp}>
               <AuthIcon kind="email" />
             <h2>Check your email</h2>
@@ -87,13 +97,13 @@ function AuthPanel({ initial }: { initial: 'login' | 'signup' }) {
             <p className="err" role="alert">{otpErr}</p>
             <button className="btn primary block" disabled={otpBusy}>{otpBusy ? 'Verifying…' : 'Verify code'}</button>
             <p className="muted" style={{ textAlign: 'center', marginTop: 12 }}>
-              <button type="button" className="auth-back-btn" onClick={() => { setUserId(null); setMode('login'); setAnimKey(k => k + 1); }}>← Back to login</button>
+              <button type="button" className="auth-back-btn" onClick={() => { setChallengeId(null); setMode('login'); setAnimKey(k => k + 1); }}>← Back to login</button>
             </p>
           </form>
         ) : mode === 'login' ? (
           <form onSubmit={fl.submit(async v => {
-            const r = await api<{ needs_otp: boolean; user_id: number }>('/auth/login', { body: v });
-            if (r.needs_otp) { setUserId(r.user_id); setMode('otp'); setAnimKey(k => k + 1); }
+            const r = await api<{ needs_otp: boolean; challenge_id: string }>('/auth/login', { body: v });
+            if (r.needs_otp) { setChallengeId(r.challenge_id); setMode('otp'); setAnimKey(k => k + 1); }
           })}>
             <AuthIcon kind="login" />
             <h2>Welcome back</h2>
@@ -112,7 +122,9 @@ function AuthPanel({ initial }: { initial: 'login' | 'signup' }) {
           <form onSubmit={fs.submit(async v => {
             let p = v.phone.replace(/[\s-]/g, '');
             if (!p.startsWith('+')) p = DIAL[v.country] + p.replace(/^0/, '');
-            await api('/auth/register', { body: { ...v, phone: p } });
+            const { session } = await api<{ session: { access_token: string; refresh_token: string } }>('/auth/register', { body: { ...v, phone: p } });
+            const { error } = await supabaseBrowser().auth.setSession(session);
+            if (error) throw error;
             await refresh();
             router.push('/verify?sent=1');
           })}>
@@ -156,7 +168,7 @@ export function ForgotForm() {
 
 export function ResetForm() {
   const token = useSearchParams().get('token'), f = useForm({ password: '' }), router = useRouter(), { toast } = useAuth();
-  return <Shell><form className="card formcard" onSubmit={f.submit(async v => { await api('/auth/reset', { body: { token, password: v.password } }); toast('Password updated. Please log in.'); router.push('/login'); })}>
+  return <Shell><form className="card formcard" onSubmit={f.submit(async v => { await api('/auth/reset', { body: { token, password: v.password } }); await supabaseBrowser().auth.signOut({ scope: 'local' }); toast('Password updated. Please log in.'); router.push('/login'); })}>
     <h2>Choose a new password</h2><label>New password<input {...f.bind('password')} type="password" required minLength={8} autoComplete="new-password" /></label>
     <p className="err" role="alert">{f.err}</p><button className="btn primary block" disabled={f.busy}>Save password</button></form></Shell>;
 }

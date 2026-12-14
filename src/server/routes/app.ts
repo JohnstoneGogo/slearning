@@ -1,39 +1,43 @@
 import crypto from 'node:crypto';
-import bcrypt from 'bcryptjs';
-import { createClient } from '@supabase/supabase-js';
+import type { Session } from '@supabase/supabase-js';
 import { z } from 'zod';
 import type { Prisma, User } from '@prisma/client';
 import { prisma } from '../db';
 import { CUR, APP_URL, audit, balances, cfg, clearCache, entry, fail, limit, lockUser, makeToken, notify, secret, signedPath, useToken } from '../core';
-import { cookieHeader, signToken, userFrom } from '../auth';
+import { authSessionIdFromRequest, registerAuthSession, userFrom } from '../auth';
+import { decryptPendingSession, encryptPendingSession, hashLoginCode, verifyLoginCode } from '../auth-challenge';
 import { mail } from '../mail';
 import { member, pub, Res } from '../router';
 import { isLessonInPublishedCourse } from '../lesson-access';
 import { canAccessCourse } from '../course-access';
 import { createPrivateFileUrl, uploadPublicFile } from '../storage';
+import { createSupabaseAuthClient } from '../supabase-auth';
+import { supabaseAdmin } from '../supabase-admin';
 import * as data from '../data';
 import { readPdfOutline } from '../../lib/pdf-outline';
 import { canReadSectionPage, isTableOfContentsSection } from '../../lib/section-access';
 import { gradeSectionAttempt, isSectionUnlocked } from '../../lib/section-quiz';
 import '../payments';
 
-const BCRYPT_ROUNDS = 12;
-
-// Dummy hash used to ensure bcrypt always runs on login (prevents timing-based user enumeration)
-const DUMMY_HASH = '$2a$12$dummy.hash.that.never.matches.any.real.password.xxxxxx';
-
 const sendVerify = async (u: User) =>
   mail(u.email, 'Verify your email',
     `Hi ${u.fullName.split(' ')[0]},\n\nConfirm your email address:\n${APP_URL}/verify?token=${await makeToken(u.id, 'verify', 60 * 24)}\n\nThis link expires in 24 hours.`);
 
 export const present = async (u: User) => {
-  const { passwordHash, ...r } = u;
+  const { passwordHash, supabaseUserId, ...r } = u;
   return { ...r, currency: CUR[u.country], balances: await balances(prisma, u.id) };
 };
 
-const session = async (u: User, status = 200) => {
-  const token = await signToken(u.id, u.tokenVersion);
-  return new Res({ token, user: await present(u) }, status, { 'Set-Cookie': cookieHeader(token) });
+const sessionPayload = (session: Session) => ({
+  access_token: session.access_token,
+  refresh_token: session.refresh_token,
+  expires_at: session.expires_at ?? Math.floor(Date.now() / 1000 + session.expires_in),
+  token_type: session.token_type,
+});
+
+const authenticatedSession = async (user: User, session: Session, status = 200) => {
+  await registerAuthSession(user.id, session.access_token);
+  return new Res({ session: sessionPayload(session), user: await present(user) }, status);
 };
 
 /** Check magic bytes to verify actual file type, not just the declared Content-Type. */
@@ -138,17 +142,7 @@ pub('POST', '/auth/google', async c => {
   const parsed = GoogleAuthSchema.safeParse(await c.json());
   if (!parsed.success) fail(400, parsed.error.issues[0].message);
   const body = parsed.data!;
-  const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-    || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-    || process.env.SUPABASE_ANON_KEY
-    || process.env.SUPABASE_PUBLISHABLE_KEY;
-  if (!supabaseUrl || !supabaseAnonKey)
-    fail(503, 'Google sign-in is not configured. Set the Supabase URL and anon key.');
-
-  const supabase = createClient(supabaseUrl!, supabaseAnonKey!, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  });
+  const supabase = createSupabaseAuthClient();
   const { data: authData, error: authError } = await supabase.auth.getUser(body.access_token);
   if (authError || !authData.user)
     fail(401, 'Google sign-in could not be verified. Please try again.');
@@ -163,11 +157,18 @@ pub('POST', '/auth/google', async c => {
   if (existing) {
     if (existing.suspended) fail(403, 'This account is suspended. Contact support.');
     if (existing.role !== 'member') fail(403, 'Google sign-in is only available for student accounts.');
+    if (existing.supabaseUserId && existing.supabaseUserId !== googleUser.id)
+      fail(409, 'This email is already linked to a different sign-in account. Contact support.');
     const user = await prisma.user.update({
       where: { id: existing.id },
-      data: { emailVerified: true, ...(existing.avatarUrl ? {} : { avatarUrl: googleAvatar(googleUser.user_metadata) }) },
+      data: {
+        supabaseUserId: googleUser.id,
+        emailVerified: true,
+        ...(existing.avatarUrl ? {} : { avatarUrl: googleAvatar(googleUser.user_metadata) }),
+      },
     });
-    return session(user);
+    await registerAuthSession(user.id, body.access_token);
+    return present(user);
   }
 
   if (!body.country && !body.phone && !body.full_name) {
@@ -205,11 +206,11 @@ pub('POST', '/auth/google', async c => {
         memberId,
         username: await newGoogleUsername(email),
         email,
+        supabaseUserId: googleUser.id,
         fullName,
         country,
         phone: phone.replace(/[\s-]/g, ''),
         referrerId,
-        passwordHash: await bcrypt.hash(crypto.randomBytes(32).toString('hex'), BCRYPT_ROUNDS),
         emailVerified: true,
         avatarUrl: googleAvatar(metadata),
         deadlineAt: new Date(Date.now() + (await cfg<number>('task_deadline_hours')) * 3600e3),
@@ -221,13 +222,21 @@ pub('POST', '/auth/google', async c => {
       if (raced) {
         if (raced.suspended) fail(403, 'This account is suspended. Contact support.');
         if (raced.role !== 'member') fail(403, 'Google sign-in is only available for student accounts.');
-        return session(await prisma.user.update({ where: { id: raced.id }, data: { emailVerified: true } }));
+        if (raced.supabaseUserId && raced.supabaseUserId !== googleUser.id)
+          fail(409, 'This email is already linked to a different sign-in account. Contact support.');
+        const user = await prisma.user.update({
+          where: { id: raced.id },
+          data: { supabaseUserId: googleUser.id, emailVerified: true },
+        });
+        await registerAuthSession(user.id, body.access_token);
+        return present(user);
       }
     }
     throw error;
   }
   await notify(prisma, user.id, 'Welcome', 'Your student account is ready. Complete activation to access your learning account.', '/activate');
-  return session(user, 201);
+  await registerAuthSession(user.id, body.access_token);
+  return present(user);
 });
 
 pub('POST', '/auth/register', async c => {
@@ -245,17 +254,43 @@ pub('POST', '/auth/register', async c => {
     fail(400, 'That username or email is already registered.');
   let memberId: string;
   do { memberId = 'SL' + crypto.randomInt(1e6, 1e7); } while (await prisma.user.findUnique({ where: { memberId } }));
-  const u = await prisma.user.create({
-    data: {
-      memberId, username: b.username, email: b.email, fullName: b.full_name.trim(),
-      country: b.country, phone: b.phone, referrerId,
-      passwordHash: await bcrypt.hash(b.password, BCRYPT_ROUNDS),
-      deadlineAt: new Date(Date.now() + (await cfg<number>('task_deadline_hours')) * 3600e3),
-    },
+  const { data: created, error: createError } = await supabaseAdmin().auth.admin.createUser({
+    email: b.email,
+    password: b.password,
+    email_confirm: true,
+    user_metadata: { full_name: b.full_name.trim() },
   });
+  if (createError || !created.user) {
+    if (createError?.code === 'user_already_exists' || createError?.status === 422)
+      fail(400, 'That email is already registered. Log in or use Google sign-in.');
+    throw createError ?? new Error('Supabase did not create an authentication user.');
+  }
+
+  let u: User;
+  try {
+    u = await prisma.user.create({
+      data: {
+        memberId, username: b.username, email: b.email, supabaseUserId: created.user.id, fullName: b.full_name.trim(),
+        country: b.country, phone: b.phone, referrerId, passwordHash: null,
+        deadlineAt: new Date(Date.now() + (await cfg<number>('task_deadline_hours')) * 3600e3),
+      },
+    });
+  } catch (error) {
+    const { error: deleteError } = await supabaseAdmin().auth.admin.deleteUser(created.user.id);
+    if (deleteError) console.error(JSON.stringify({ level: 'error', event: 'orphan_supabase_auth_user', id: created.user.id }));
+    throw error;
+  }
+
+  const { data: signedIn, error: signInError } = await createSupabaseAuthClient().auth.signInWithPassword({
+    email: b.email,
+    password: b.password,
+  });
+  if (signInError || !signedIn.session)
+    throw signInError ?? new Error('Supabase did not create a session after registration.');
+
   await notify(prisma, u.id, 'Welcome', 'Your account is created. Verify your email, then activate your account.', '/activate');
   void sendVerify(u).catch(e => console.error(JSON.stringify({ level: 'error', msg: 'sendVerify failed', ts: new Date().toISOString() })));
-  return session(u, 201);
+  return authenticatedSession(u, signedIn.session, 201);
 });
 
 pub('POST', '/auth/login', async c => {
@@ -263,33 +298,105 @@ pub('POST', '/auth/login', async c => {
   const id = String(raw.identifier || '').trim().toLowerCase();
   await limit('login:' + c.ip + ':' + id, 8, 15 * 60e3);
   const u = await prisma.user.findFirst({ where: { OR: [{ username: id }, { email: id }] } });
-  const hashToCheck = u?.passwordHash ?? DUMMY_HASH;
-  const valid = await bcrypt.compare(String(raw.password || ''), hashToCheck);
-  if (!u || !valid) fail(401, 'The username/email or password is incorrect.');
-  if (u!.suspended) fail(403, 'This account is suspended. Contact support.');
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+  if (!u || u.suspended || !u.supabaseUserId)
+    return fail(401, 'The username/email or password is incorrect.');
+
+  const { data: signedIn, error: signInError } = await createSupabaseAuthClient().auth.signInWithPassword({
+    email: u.email,
+    password: String(raw.password || ''),
+  });
+  if (signInError || !signedIn.session)
+    return fail(401, 'The username/email or password is incorrect.');
+  const session = signedIn.session;
+
+  const { data: claimData, error: claimsError } = await createSupabaseAuthClient().auth.getClaims(session.access_token);
+  const claims = claimData?.claims;
+  const sessionId = claims?.session_id;
+  if (claimsError || !claims || typeof sessionId !== 'string' || claims.sub !== u.supabaseUserId)
+    return fail(401, 'The username/email or password is incorrect.');
+
+  const code = String(crypto.randomInt(100000, 1000000));
   const expiresAt = new Date(Date.now() + 10 * 60e3);
-  await prisma.user.update({ where: { id: u!.id }, data: { otpCode: code, otpExpiresAt: expiresAt } });
-  await mail(u!.email, 'Your login code', `Hi ${u!.fullName.split(' ')[0]},\n\nYour S Learning login code is: ${code}\n\nThis code expires in 10 minutes. Do not share it with anyone.`);
-  return new Res({ needs_otp: true, user_id: u!.id }, 200);
+  const pendingSession = encryptPendingSession(sessionPayload(session));
+  await prisma.authSession.create({
+    data: {
+      id: sessionId,
+      userId: u.id,
+      otpHash: hashLoginCode(sessionId, code),
+      otpExpiresAt: expiresAt,
+      pendingSession,
+    },
+  });
+  try {
+    await mail(u.email, 'Your login code', `Hi ${u.fullName.split(' ')[0]},\n\nYour S Learning login code is: ${code}\n\nThis code expires in 10 minutes. Do not share it with anyone.`);
+  } catch (error) {
+    await prisma.authSession.delete({ where: { id: sessionId } });
+    throw error;
+  }
+  return new Res({ needs_otp: true, challenge_id: sessionId }, 200);
 });
 
 pub('POST', '/auth/otp/verify', async c => {
   await limit('otp:' + c.ip, 10, 15 * 60e3);
   const raw = await c.json() as Record<string, unknown>;
-  const userId = Number(raw.user_id), code = String(raw.code || '').trim();
-  if (!Number.isSafeInteger(userId) || userId < 1) fail(400, 'Invalid request.');
-  const u = await prisma.user.findUnique({ where: { id: userId } });
-  if (!u) return fail(401, 'Code expired. Please log in again.');
-  if (!u.otpCode || !u.otpExpiresAt) return fail(401, 'Code expired. Please log in again.');
-  if (u.otpExpiresAt < new Date()) { await prisma.user.update({ where: { id: u.id }, data: { otpCode: null, otpExpiresAt: null } }); fail(401, 'Code expired. Please log in again.'); }
-  if (u.otpCode !== code) fail(401, 'Incorrect code. Check your email and try again.');
-  await prisma.user.update({ where: { id: u.id }, data: { otpCode: null, otpExpiresAt: null } });
-  if (u.role === 'admin') await audit(u.id, 'admin_login', { ip: c.ip, ua: c.req.headers.get('user-agent')?.slice(0, 120) });
-  return session(u);
+  const challengeId = String(raw.challenge_id || '');
+  const code = String(raw.code || '').trim();
+  if (!/^[0-9a-f-]{36}$/i.test(challengeId) || !/^\d{6}$/.test(code)) fail(400, 'Invalid login code.');
+  await limit(`otp:${c.ip}:${challengeId}`, 5, 15 * 60e3);
+  const challenge = await prisma.authSession.findUnique({
+    where: { id: challengeId },
+    include: { user: true },
+  });
+  if (!challenge || challenge.verifiedAt || !challenge.otpHash || !challenge.pendingSession)
+    return fail(401, 'Code expired. Please log in again.');
+  if (challenge.user.suspended) return fail(403, 'This account is suspended. Contact support.');
+  if (!challenge.otpExpiresAt || challenge.otpExpiresAt <= new Date() || challenge.otpAttempts >= 5) {
+    await prisma.authSession.deleteMany({ where: { id: challenge.id, verifiedAt: null } });
+    return fail(401, 'Code expired. Please log in again.');
+  }
+  if (!verifyLoginCode(challenge.id, code, challenge.otpHash)) {
+    await prisma.authSession.update({
+      where: { id: challenge.id },
+      data: { otpAttempts: { increment: 1 } },
+    });
+    return fail(401, 'Incorrect code. Check your email and try again.');
+  }
+
+  const pendingSession = decryptPendingSession(challenge.pendingSession);
+  const auth = createSupabaseAuthClient();
+  const [{ data: verifiedUser, error: userError }, { data: verifiedClaims, error: claimsError }] = await Promise.all([
+    auth.auth.getUser(pendingSession.access_token),
+    auth.auth.getClaims(pendingSession.access_token),
+  ]);
+  if (
+    userError || claimsError || !verifiedUser.user || verifiedUser.user.id !== challenge.user.supabaseUserId
+    || verifiedClaims?.claims?.session_id !== challenge.id
+  ) {
+    await prisma.authSession.deleteMany({ where: { id: challenge.id, verifiedAt: null } });
+    return fail(401, 'Code expired. Please log in again.');
+  }
+
+  const approved = await prisma.authSession.updateMany({
+    where: {
+      id: challenge.id,
+      userId: challenge.userId,
+      verifiedAt: null,
+      otpHash: challenge.otpHash,
+      otpExpiresAt: { gt: new Date() },
+      otpAttempts: { lt: 5 },
+    },
+    data: { verifiedAt: new Date(), otpHash: null, otpExpiresAt: null, pendingSession: null },
+  });
+  if (approved.count !== 1) return fail(401, 'Code expired. Please log in again.');
+  if (challenge.user.role === 'admin') await audit(challenge.user.id, 'admin_login', { ip: c.ip, ua: c.req.headers.get('user-agent')?.slice(0, 120) });
+  return new Res({ session: pendingSession, user: await present(challenge.user) });
 });
 
-pub('POST', '/auth/logout', async () => new Res({ ok: true }, 200, { 'Set-Cookie': cookieHeader(null) }));
+pub('POST', '/auth/logout', async ({ req }) => {
+  const sessionId = await authSessionIdFromRequest(req);
+  if (sessionId) await prisma.authSession.deleteMany({ where: { id: sessionId } });
+  return { ok: true };
+});
 
 pub('POST', '/auth/verify', async c => {
   const id = await useToken((await c.json() as Record<string, unknown>).token, 'verify');
@@ -317,7 +424,12 @@ pub('POST', '/auth/reset', async c => {
   const raw = await c.json() as Record<string, unknown>;
   if (!/^(?=.*[A-Za-z])(?=.*\d).{8,}$/.test(String(raw.password || ''))) fail(400, 'Password needs 8+ characters with a letter and a number.');
   const userId = await useToken(raw.token, 'reset');
-  await prisma.user.update({ where: { id: userId }, data: { passwordHash: await bcrypt.hash(String(raw.password), BCRYPT_ROUNDS), tokenVersion: { increment: 1 } } });
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+  const supabaseUserId = user.supabaseUserId;
+  if (!supabaseUserId) return fail(409, 'This account has not been migrated to Supabase Auth yet.');
+  const { error } = await supabaseAdmin().auth.admin.updateUserById(supabaseUserId, { password: String(raw.password) });
+  if (error) throw error;
+  await prisma.authSession.deleteMany({ where: { userId: user.id } });
   return { ok: true };
 });
 
@@ -356,9 +468,20 @@ member('POST', '/me/avatar', async ({ user, req }) => {
 
 member('POST', '/me/password', async ({ user, json }) => {
   const raw = await json() as Record<string, unknown>;
-  if (!await bcrypt.compare(String(raw.current || ''), user.passwordHash)) fail(400, 'Current password is incorrect.');
   if (!/^(?=.*[A-Za-z])(?=.*\d).{8,}$/.test(String(raw.password || ''))) fail(400, 'Password needs 8+ characters with a letter and a number.');
-  await prisma.user.update({ where: { id: user.id }, data: { passwordHash: await bcrypt.hash(String(raw.password), BCRYPT_ROUNDS), tokenVersion: { increment: 1 } } });
+  const supabaseUserId = user.supabaseUserId;
+  if (!supabaseUserId) return fail(409, 'This account has not been migrated to Supabase Auth yet.');
+  const { data: signedIn, error: signInError } = await createSupabaseAuthClient().auth.signInWithPassword({
+    email: user.email,
+    password: String(raw.current || ''),
+  });
+  if (signInError || !signedIn.session) return fail(400, 'Current password is incorrect.');
+  const session = signedIn.session;
+  const { error: updateError } = await supabaseAdmin().auth.admin.updateUserById(supabaseUserId, { password: String(raw.password) });
+  if (updateError) throw updateError;
+  await prisma.authSession.deleteMany({ where: { userId: user.id } });
+  const { error: revokeError } = await supabaseAdmin().auth.admin.signOut(session.access_token, 'global');
+  if (revokeError) throw revokeError;
   return { ok: true };
 });
 

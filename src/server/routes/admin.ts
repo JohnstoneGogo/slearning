@@ -9,6 +9,7 @@ import { confirmPayment, dispatchPayout, finishWithdrawal } from '../payments';
 import { provider } from '../providers';
 import { rate } from '../data';
 import { uploadPrivatePdf, uploadPublicFile } from '../storage';
+import { supabaseAdmin } from '../supabase-admin';
 import { readPdfOutline } from '../../lib/pdf-outline';
 
 const touch = () => { clearCache(); try { revalidatePath('/', 'layout'); } catch { /* outside a request */ } };
@@ -626,12 +627,29 @@ admin('POST', '/admin/instructors', async c => {
   if (fullName.length < 3) fail(400, 'Enter the instructor name.');
   if (!/^(?=.*[A-Za-z])(?=.*\d).{8,}$/.test(password)) fail(400, 'Password needs 8+ characters with a letter and a number.');
   if (await prisma.user.findFirst({ where: { OR: [{ username }, { email }] } })) fail(400, 'That username or email is already registered.');
-  const bcrypt = (await import('bcryptjs')).default;
   let memberId: string;
   do { memberId = 'SL' + crypto.randomInt(1e6, 1e7); } while (await prisma.user.findUnique({ where: { memberId } }));
-  const u = await prisma.user.create({
-    data: { memberId, username, email, fullName, country, phone: String(b.phone || '+233000000000'), passwordHash: await bcrypt.hash(password, 12), role: 'instructor', status: 'activated', eligible: false, emailVerified: true, deadlineAt: new Date() },
+  const { data: authUser, error: authError } = await supabaseAdmin().auth.admin.createUser({
+    email, password, email_confirm: true, user_metadata: { full_name: fullName },
   });
+  if (authError || !authUser.user) {
+    if (authError?.status === 422) fail(400, 'That email is already registered.');
+    throw authError ?? new Error('Supabase did not create an instructor authentication user.');
+  }
+  let u: Awaited<ReturnType<typeof prisma.user.create>>;
+  try {
+    u = await prisma.user.create({
+      data: {
+        memberId, username, email, supabaseUserId: authUser.user.id, fullName,
+        country, phone: String(b.phone || '+233000000000'), passwordHash: null,
+        role: 'instructor', status: 'activated', eligible: false, emailVerified: true, deadlineAt: new Date(),
+      },
+    });
+  } catch (error) {
+    const { error: deleteError } = await supabaseAdmin().auth.admin.deleteUser(authUser.user.id);
+    if (deleteError) console.error(JSON.stringify({ level: 'error', event: 'orphan_supabase_auth_user', id: authUser.user.id }));
+    throw error;
+  }
   await audit(c.user.id, 'instructor_create', { id: u.id, username });
   return { id: u.id };
 });
