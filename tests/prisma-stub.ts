@@ -84,6 +84,7 @@ export interface PrismaStub {
     withdrawal: { rows: WithdrawalRow[] };
     kycCheck: { rows: KycCheckRow[] };
     user: { rows: UserRow[] };
+    setting: { rows: { key: string; value: unknown }[] };
   };
   paymentUpdates: UpdateCall[];
   audits: { actor: number | null; action: string; detail: object }[];
@@ -101,7 +102,7 @@ interface Seed {
   courses?: { id: number; title: string; enrolments: number }[];
   users?: Partial<UserRow> & { id: number; country: string; status: string; eligible: boolean }[];
   withdrawals?: WithdrawalRow[];
-  ledgerEntries?: LedgerRow[];
+  ledgerEntries?: (Omit<LedgerRow, 'createdAt'> & { createdAt?: Date })[];
 }
 
 // --- stable singleton state, reset in place by makePrismaStub() ---
@@ -116,7 +117,7 @@ const tables: PrismaStub['tables'] = {
   withdrawal: { rows: [] },
   kycCheck: { rows: [] },
   user: { rows: [] },
-  setting: { rows: [] as { key: string; value: unknown }[] },
+  setting: { rows: [] },
 };
 const paymentUpdates: UpdateCall[] = [];
 let updateManyOverride: (() => { count: number }) | null = null;
@@ -295,11 +296,11 @@ const tx = {
   $queryRaw: async () => [],
   setting: {
     findUnique: async ({ where }: { where: { key: string } }) =>
-      (tables as any).setting.rows.find((r: any) => r.key === where.key) ?? null,
+      tables.setting.rows.find(r => r.key === where.key) ?? null,
   },
   kycCheck: {
-    create: async ({ data }: { data: Omit<KycCheckRow, 'id'> }) => {
-      const row: KycCheckRow = { id: nextId++, createdAt: new Date(), ...data };
+    create: async ({ data }: { data: Omit<KycCheckRow, 'id' | 'createdAt'> & { createdAt?: Date } }) => {
+      const row: KycCheckRow = { ...data, id: nextId++, createdAt: data.createdAt ?? new Date() };
       tables.kycCheck.rows.push(row);
       return row;
     },
@@ -339,7 +340,7 @@ export function makePrismaStub(seed: Seed = {}): PrismaStub {
   tables.withdrawal.rows.length = 0;
   tables.user.rows.length = 0;
   tables.kycCheck.rows.length = 0;
-  (tables as any).setting.rows.length = 0;
+  tables.setting.rows.length = 0;
   paymentUpdates.length = 0;
   updateManyOverride = null;
 
@@ -350,7 +351,7 @@ export function makePrismaStub(seed: Seed = {}): PrismaStub {
     kycTier: 0, kycStatus: 'none', fullName: 'Test User', emailVerified: true, ...u,
   })));
   tables.withdrawal.rows.push(...(seed.withdrawals ?? []));
-  tables.ledgerEntry.rows.push(...(seed.ledgerEntries ?? []).map(r => ({ createdAt: new Date(), ...r })));
+  tables.ledgerEntry.rows.push(...(seed.ledgerEntries ?? []).map(r => ({ ...r, createdAt: r.createdAt ?? new Date() })));
 
   return {
     tables,
