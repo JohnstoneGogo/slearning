@@ -55,7 +55,7 @@ export function CourseCard({ c }: { c: CourseCardSource }) {
   const contentsPreview = c.has_public_toc_preview ?? false;
   const quizCount = c.quiz_count ?? c.quizCount ?? 0;
   return (
-    <Link className="card flat" href={`/courses/${c.id}`} style={{ textDecoration: 'none' }}>
+    <Link className="card flat course-card" href={`/courses/${c.id}`} style={{ textDecoration: 'none' }}>
       <Img src={cover} alt={`cover of ${c.title}`} />
       <div className="body">
         <h3>{c.title}</h3><p className="muted" style={{ margin: '0 0 6px' }}>{c.author}</p>

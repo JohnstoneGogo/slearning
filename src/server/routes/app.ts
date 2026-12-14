@@ -573,7 +573,7 @@ member('GET', '/lessons/:id/sections/progress', async ({ user, params }) => {
   };
 });
 
-pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req }) => {
+pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req, ip }) => {
   const lessonId = Number(params.id);
   const sectionId = Number(params.sectionId);
   const pageNumber = Number(params.page);
@@ -594,6 +594,13 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req 
   const user = await userFrom(req).catch(() => null);
   const hasFullAccess = user?.status === 'activated';
 
+  // Rate limit: unauthenticated by IP, authenticated by user ID.
+  // Authenticated learners get a generous allowance (120 pages / 5 min) to support
+  // normal reading. Unauthenticated visitors are limited to the public ToC preview only.
+  const rlKey = hasFullAccess && user ? `pdf-page:u${user.id}` : `pdf-page:ip:${ip}`;
+  const rlMax = hasFullAccess ? 120 : 20;
+  await limit(rlKey, rlMax, 5 * 60e3);
+
   const outline = lesson.outlineStatus === 'ready' ? readPdfOutline(lesson.pdfOutline) : null;
   const pdfOutline = outline ?? fail(404, 'PDF section not found.');
   const section = pdfOutline.flat.find(item => item.id === sectionId)
@@ -602,6 +609,17 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req 
   const contentsSectionIndex = pdfOutline.flat.findIndex(item => isTableOfContentsSection(item.title));
   const isContentsSection = sectionIndex === contentsSectionIndex;
   const publicPreviewSection = lesson.preview && isContentsSection;
+
+  // Enrollment check: activated users must be enrolled in the course.
+  // The public ToC preview is exempt — it is intentionally accessible without enrollment.
+  if (hasFullAccess && user && !publicPreviewSection) {
+    const enrolled = await prisma.enrollment.findUnique({
+      where: { userId_courseId: { userId: user.id, courseId: lesson.courseId } },
+      select: { userId: true },
+    });
+    if (!enrolled) fail(403, 'Enrol in this course to access its content.');
+  }
+
   if (hasFullAccess && user && !isContentsSection) {
     await requirePreviousSectionComplete(user.id, lesson.id, pdfOutline.flat, sectionIndex);
   }
@@ -619,6 +637,10 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req 
   const rendererToken = process.env.PDF_RENDERER_TOKEN;
   if (!rendererUrl || !rendererToken) fail(503, 'PDF page preview is not configured.');
 
+  // Watermark: use a non-sensitive identifier so the rendered page can be traced
+  // back to the account if a screenshot is shared, without exposing PII.
+  const watermarkText = user ? `${user.memberId}` : null;
+
   const signedUrl = await createPrivateFileUrl(pdfObject.slice('private:'.length), 300);
   const rendered = await fetch(`${rendererUrl}/render/page`, {
     method: 'POST',
@@ -626,7 +648,11 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req 
       Authorization: `Bearer ${rendererToken}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ pdf_url: signedUrl, page: pageNumber }),
+    body: JSON.stringify({
+      pdf_url: signedUrl,
+      page: pageNumber,
+      ...(watermarkText ? { watermark: watermarkText } : {}),
+    }),
     signal: AbortSignal.timeout(90_000),
   });
   const imageType = rendered.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() ?? '';
@@ -655,6 +681,15 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req 
   }
   const image = await rendered.arrayBuffer();
   if (image.byteLength > 20 * 1024 * 1024) fail(502, 'Rendered PDF page exceeds the image size limit.');
+
+  // Structured access log for anomaly detection. Kept minimal — no PII beyond member ID.
+  if (user) {
+    console.log(JSON.stringify({
+      level: 'info', event: 'pdf_page_served',
+      memberId: user.memberId, lessonId, sectionId, page: pageNumber, ts: new Date().toISOString(),
+    }));
+  }
+
   if (hasFullAccess && user && pageNumber === section.end_page) {
     await prisma.sectionProgress.upsert({
       where: { userId_lessonId_sectionId: { userId: user.id, lessonId: lesson.id, sectionId } },
@@ -668,6 +703,7 @@ pub('GET', '/lessons/:id/sections/:sectionId/pages/:page', async ({ params, req 
       'Content-Length': String(image.byteLength),
       'Cache-Control': 'private, no-store',
       'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': 'inline',
       Vary: 'Cookie',
     },
   });

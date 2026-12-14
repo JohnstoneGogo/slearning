@@ -332,7 +332,15 @@ export default function SectionLearningWindow({
         {stage === "reader" ? (
           <>
             <main className="section-window-main">
-              <div className="section-window-page" aria-live="polite" aria-busy={loading}>
+              <div
+                className="section-window-page reader-protected"
+                aria-live="polite"
+                aria-busy={loading}
+                onContextMenu={e => e.preventDefault()}
+                onCopy={e => e.preventDefault()}
+                onCut={e => e.preventDefault()}
+                onDragStart={e => e.preventDefault()}
+              >
                 {loading && (
                   <div className="section-window-state">
                     <span className="section-window-spinner" aria-hidden="true" />

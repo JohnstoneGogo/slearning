@@ -17,6 +17,22 @@ function isHomepageReview(v: unknown): v is HomepageReview {
     && !/replace with a genuine learner review/i.test(r.text);
 }
 
+const CATEGORY_COVERS: { match: RegExp; src: string }[] = [
+  { match: /business|money|finance|entrepreneur/i, src: '/categories/business.webp' },
+  { match: /technology|programming|computer|coding/i, src: '/categories/technology.webp' },
+  { match: /farm|agriculture|permaculture/i, src: '/categories/farming.webp' },
+  { match: /language/i, src: '/categories/languages.webp' },
+];
+
+const INSIGHT_IMAGES = [
+  { src: '/insights/study-time.png', alt: 'Calendar and clock for building a study routine' },
+  { src: '/insights/achievement.png', alt: 'Graduation cap, certificate and trophy' },
+];
+
+function categoryCover(name: string, fallback?: string | null) {
+  return CATEGORY_COVERS.find(({ match }) => match.test(name))?.src ?? fallback;
+}
+
 const CheckIcon = () => (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
 );
@@ -128,7 +144,7 @@ export default async function Landing() {
                   {visibleCategories.map((c, i) => (
                     <Animate key={c.id} delay={i * 50}>
                       <Link className="card flat sl-cat-card" href={`/courses?cat=${c.id}`}>
-                        <Img src={c.thumbUrl} alt={c.name} />
+                        <Img src={categoryCover(c.name, c.thumbUrl)} alt={c.name} />
                         <div className="body">
                           <h4 style={{ margin: '0 0 4px', fontSize: '1rem' }}>{c.name}</h4>
                           <span className="tag">{c.count} course{c.count !== 1 ? 's' : ''}</span>
@@ -291,7 +307,10 @@ export default async function Landing() {
               {visibleFacts.map((f, i) => (
                 <Animate key={f.id} delay={i * 70} style={{ display: 'contents' }}>
                   <div className="card flat">
-                    <Img src={f.imageUrl} alt="illustration" />
+                    <Img
+                      src={INSIGHT_IMAGES[i]?.src ?? f.imageUrl}
+                      alt={INSIGHT_IMAGES[i]?.alt ?? 'Insight illustration'}
+                    />
                     <div className="body">
                       <h3>{f.title}</h3>
                       <p className="muted">{f.body}</p>

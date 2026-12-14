@@ -25,6 +25,22 @@ const Shell = ({ children }: { children: React.ReactNode }) => (
 
 type Mode = 'login' | 'signup' | 'otp';
 
+function AuthIcon({ kind }: { kind: 'login' | 'signup' | 'email' }) {
+  return (
+    <span className="auth-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+        {kind === 'email' ? (
+          <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>
+        ) : kind === 'signup' ? (
+          <><circle cx="9" cy="8" r="4" /><path d="M3 21v-2a6 6 0 0 1 12 0v2M19 8v6m-3-3h6" /></>
+        ) : (
+          <><circle cx="12" cy="8" r="4" /><path d="M4 21v-2a8 8 0 0 1 16 0v2" /></>
+        )}
+      </svg>
+    </span>
+  );
+}
+
 function AuthPanel({ initial }: { initial: 'login' | 'signup' }) {
   const [mode, setMode] = useState<Mode>(initial);
   const [animKey, setAnimKey] = useState(0);
@@ -62,7 +78,7 @@ function AuthPanel({ initial }: { initial: 'login' | 'signup' }) {
       <div key={animKey} className="card formcard auth-panel auth-slide-in">
         {mode === 'otp' && userId ? (
           <form onSubmit={submitOtp}>
-            <div className="auth-icon">📧</div>
+              <AuthIcon kind="email" />
             <h2>Check your email</h2>
             <p className="muted">We sent a 6-digit code to your email. Enter it to complete login.</p>
             <label>Login code
@@ -79,12 +95,12 @@ function AuthPanel({ initial }: { initial: 'login' | 'signup' }) {
             const r = await api<{ needs_otp: boolean; user_id: number }>('/auth/login', { body: v });
             if (r.needs_otp) { setUserId(r.user_id); setMode('otp'); setAnimKey(k => k + 1); }
           })}>
-            <div className="auth-icon">👋</div>
+            <AuthIcon kind="login" />
             <h2>Welcome back</h2>
             <p className="muted">Log in to continue learning.</p>
             <label>Username or email<input {...fl.bind('identifier')} required autoComplete="username" /></label>
             <label>Password<input {...fl.bind('password')} type={show ? 'text' : 'password'} required autoComplete="current-password" /></label>
-            <label className="row" style={{ fontWeight: 400 }}>
+            <label className="row auth-password-toggle" style={{ fontWeight: 400 }}>
               <input type="checkbox" checked={show} onChange={e => setShow(e.target.checked)} style={{ width: 'auto', minHeight: 0 }} /> Show password
             </label>
             <p className="err" role="alert">{fl.err}</p>
@@ -100,22 +116,24 @@ function AuthPanel({ initial }: { initial: 'login' | 'signup' }) {
             await refresh();
             router.push('/verify?sent=1');
           })}>
-            <div className="auth-icon">🚀</div>
+            <AuthIcon kind="signup" />
             <h2>Create your account</h2>
             <p className="muted">Join thousands of learners today.</p>
-            <label>Username<input {...fs.bind('username')} required autoComplete="username" pattern="[A-Za-z0-9_]{3,20}" title="3-20 letters, numbers or underscores" /></label>
-            <label>Full name<input {...fs.bind('full_name')} required autoComplete="name" /></label>
-            <label>Email address<input {...fs.bind('email')} type="email" required autoComplete="email" /></label>
-            <label>Country<select {...fs.bind('country')}>{COUNTRIES.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}</select></label>
-            <label>WhatsApp number
-              <span className="phone-field">
-                <span className="phone-dial" aria-label="Country calling code">{DIAL[fs.v.country]}</span>
-                <input {...fs.bind('phone')} type="tel" required placeholder="Phone number" autoComplete="tel-national" />
-              </span>
-            </label>
-            <label>Referrer ID (optional)<input {...fs.bind('referrer_id')} /></label>
-            <label>Password<input {...fs.bind('password')} type="password" required minLength={8} autoComplete="new-password" /><small className="muted">At least 8 characters, with a letter and a number.</small></label>
-            <label>Confirm password<input {...fs.bind('confirm_password')} type="password" required autoComplete="new-password" /></label>
+            <div className="auth-fields-grid">
+              <label>Username<input {...fs.bind('username')} required autoComplete="username" pattern="[A-Za-z0-9_]{3,20}" title="3-20 letters, numbers or underscores" /></label>
+              <label>Full name<input {...fs.bind('full_name')} required autoComplete="name" /></label>
+              <label className="auth-field-full">Email address<input {...fs.bind('email')} type="email" required autoComplete="email" /></label>
+              <label>Country<select {...fs.bind('country')}>{COUNTRIES.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}</select></label>
+              <label>WhatsApp number
+                <span className="phone-field">
+                  <span className="phone-dial" aria-label="Country calling code">{DIAL[fs.v.country]}</span>
+                  <input {...fs.bind('phone')} type="tel" required placeholder="Phone number" autoComplete="tel-national" />
+                </span>
+              </label>
+              <label className="auth-field-full">Referrer ID (optional)<input {...fs.bind('referrer_id')} /></label>
+              <label>Password<input {...fs.bind('password')} type="password" required minLength={8} autoComplete="new-password" /><small className="muted">At least 8 characters, with a letter and a number.</small></label>
+              <label>Confirm password<input {...fs.bind('confirm_password')} type="password" required autoComplete="new-password" /></label>
+            </div>
             <p className="err" role="alert">{fs.err}</p>
             <button className="btn primary block" disabled={fs.busy} aria-busy={fs.busy}>{fs.busy ? 'Creating account…' : 'Create account'}</button>
             <GoogleSignInButton label="Sign up with Google" />

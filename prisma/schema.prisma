@@ -47,6 +47,9 @@ model User {
   posts         DiscussionPost[]
   support       SupportRequest[]
   sectionProgress SectionProgress[]
+  highlights      Highlight[]
+  annotations     Annotation[]
+  studyNotes      StudyNote[]
 }
 
 model Token {
@@ -125,6 +128,8 @@ model Lesson {
   quiz      Quiz?
   sectionProgress SectionProgress[]
   sectionQuestions QuizQuestion[] @relation("SectionQuizQuestions")
+  highlights      Highlight[]
+  studyNotes      StudyNote[]
 
   @@index([courseId, sort])
 }
@@ -287,10 +292,68 @@ model Review {
 model Bookmark {
   userId   Int
   courseId Int
+  lessonId Int?     // optional: navigate directly to a lesson
+  page     Int?     // optional: navigate directly to a PDF page
   user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
   course   Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
 
   @@id([userId, courseId])
+}
+
+// A learner-placed marker on a rendered PDF page.
+// Stores position as a percentage of the page image so it is resolution-independent.
+// Does NOT store any extracted PDF text — the label is user-written.
+model Highlight {
+  id         Int          @id @default(autoincrement())
+  userId     Int
+  lessonId   Int
+  sectionId  Int?
+  page       Int
+  color      String       @default("yellow") // yellow | green | blue | pink
+  x          Float        // left edge as % of image width  (0–100)
+  y          Float        // top  edge as % of image height (0–100)
+  width      Float        // width  as % of image width
+  height     Float        // height as % of image height
+  label      String       @default("") // short user-written label, max 200 chars
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+  user       User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lesson     Lesson       @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  annotation Annotation?
+
+  @@index([userId, lessonId])
+  @@index([userId, lessonId, page])
+}
+
+// A personal comment attached to a highlight.
+model Annotation {
+  id          Int       @id @default(autoincrement())
+  userId      Int
+  highlightId Int       @unique
+  body        String    // max 2000 chars enforced in API
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  highlight   Highlight @relation(fields: [highlightId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// A free-form personal study note scoped to a lesson, optionally to a section and page.
+model StudyNote {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  lessonId  Int
+  sectionId Int?
+  page      Int?
+  body      String   // max 4000 chars enforced in API
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lesson    Lesson   @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, lessonId, sectionId, page])
+  @@index([userId, lessonId])
 }
 
 model Fact {

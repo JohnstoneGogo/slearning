@@ -40,6 +40,7 @@ class RenderRequest(BaseModel):
     page: int = Field(ge=1)               # 1-based
     width: int = Field(default=1100, ge=200)
     doc_id: str | None = None             # lets repeat page requests reuse the download
+    watermark: str | None = None          # non-sensitive member ID, e.g. "SL1234567"
 
 
 def require_token(authorization: str | None):
@@ -127,6 +128,35 @@ def render_page(req: RenderRequest, authorization: str | None = Header(default=N
         page = doc[req.page - 1]
         zoom = min(req.width, MAX_WIDTH) / page.rect.width
         pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
-        data = pix.tobytes("jpg", jpg_quality=75)
+
+        # Subtle watermark: member ID in a light, small font at the bottom-right.
+        # Drawn onto the pixmap after rendering so it cannot be stripped from the PDF.
+        if req.watermark:
+            wm_text = req.watermark[:32]  # hard cap — never expose long strings
+            img = pymupdf.open("pdf", pix.pdfocr_tobytes())  # wrap pixmap as a temp PDF page
+            img.close()  # we only need the pixmap; draw directly on pix instead
+            # Use a temporary single-page PDF to draw text, then re-render
+            tmp_doc = pymupdf.open()
+            tmp_page = tmp_doc.new_page(width=pix.width, height=pix.height)
+            # Insert the rendered image as background
+            tmp_page.insert_image(tmp_page.rect, stream=pix.tobytes("png"))
+            # Draw watermark text: bottom-right, 10px from edges, light grey, small
+            font_size = max(9, int(pix.width * 0.012))
+            text_width = len(wm_text) * font_size * 0.55  # approximate
+            x = pix.width - text_width - 10
+            y = pix.height - 10
+            tmp_page.insert_text(
+                (x, y),
+                wm_text,
+                fontsize=font_size,
+                color=(0.75, 0.75, 0.75),
+                overlay=True,
+            )
+            wm_zoom = 1.0
+            wm_pix = tmp_page.get_pixmap(matrix=pymupdf.Matrix(wm_zoom, wm_zoom), alpha=False)
+            tmp_doc.close()
+            data = wm_pix.tobytes("jpg", jpg_quality=75)
+        else:
+            data = pix.tobytes("jpg", jpg_quality=75)
     return Response(content=data, media_type="image/jpeg",
                     headers={"Cache-Control": "private, max-age=3600"})
