@@ -8,6 +8,7 @@ import { supabaseBrowser } from '@/lib/supabase-browser';
 export default function AdminLogin() {
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [challengeId, setChallengeId] = useState('');
   const [code, setCode] = useState('');
   const [err, setErr] = useState('');
@@ -67,7 +68,29 @@ export default function AdminLogin() {
             <input value={identifier} onChange={e => setIdentifier(e.target.value)} required autoComplete="username" autoFocus />
           </label>
           <label>Password
-            <input type="password" value={password} onChange={e => setPassword(e.target.value)} required autoComplete="current-password" />
+            <span className="admin-password-field">
+              <input id="admin-password" type={showPassword ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} required autoComplete="current-password" />
+              <button
+                type="button"
+                className="admin-password-toggle"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-pressed={showPassword}
+                aria-controls="admin-password"
+                onClick={() => setShowPassword(visible => !visible)}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  {showPassword ? <>
+                    <path d="m3 3 18 18" />
+                    <path d="M10.6 10.6a2 2 0 0 0 2.8 2.8" />
+                    <path d="M9.9 5.1A10.9 10.9 0 0 1 12 4.9c5 0 9 4.4 10 7.1a11.4 11.4 0 0 1-3.1 4.6" />
+                    <path d="M6.6 6.6A11.2 11.2 0 0 0 2 12c1 2.7 5 7.1 10 7.1 1.4 0 2.6-.3 3.7-.8" />
+                  </> : <>
+                    <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </>}
+                </svg>
+              </button>
+            </span>
           </label>
         </>}
         {err && <p className="err" role="alert">{err}</p>}
